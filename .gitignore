@@ -32,3 +32,14 @@ __pycache__/
 .idea/
 
 docs/
+# Local runtime prediction and activity data
+/frontend/backend/app/data/*.json
+
+# Generated ML benchmark reports
+/frontend/backend/app/ml_model/benchmark_reports/
+
+# Timestamped experimental candidate artifacts
+/frontend/backend/app/ml_model/candidate_*/
+
+# Candidate binary models - keep local until approved
+/frontend/backend/app/ml_model/candidate/*.pkl

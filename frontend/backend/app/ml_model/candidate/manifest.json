@@ -1,0 +1,180 @@
+{
+  "artifact_name": "FactShield AI candidate model",
+  "training_timestamp_utc": "2026-12-11T06:06:47.559802+00:00",
+  "selected_candidate_configuration": {
+    "name": "word_50k_C2_balanced",
+    "analyzer": "word",
+    "ngram_range": [
+      1,
+      2
+    ],
+    "max_features": 50000,
+    "min_df": 2,
+    "max_df": 0.95,
+    "C": 2.0,
+    "class_weight": "balanced"
+  },
+  "model_configuration": {
+    "C": 2.0,
+    "class_weight": "balanced",
+    "dual": false,
+    "fit_intercept": true,
+    "intercept_scaling": 1,
+    "l1_ratio": 0.0,
+    "max_iter": 2000,
+    "n_jobs": null,
+    "penalty": "deprecated",
+    "random_state": 42,
+    "solver": "liblinear",
+    "tol": 0.0001,
+    "verbose": 0,
+    "warm_start": false
+  },
+  "vectorizer_configuration": {
+    "analyzer": "word",
+    "ngram_range": [
+      1,
+      2
+    ],
+    "max_features": 50000,
+    "min_df": 2,
+    "max_df": 0.95,
+    "sublinear_tf": true,
+    "strip_accents": "unicode",
+    "lowercase": true,
+    "token_pattern": "(?u)\\b\\w\\w+\\b"
+  },
+  "dataset": {
+    "files": [
+      "Fake.csv",
+      "True.csv"
+    ],
+    "label_mapping": {
+      "0": "FAKE",
+      "1": "REAL"
+    },
+    "input_rows": 44898,
+    "retained_unique_rows": 38826,
+    "retained_class_counts": {
+      "0": 17900,
+      "1": 20926
+    },
+    "excluded_counts_by_reason": {
+      "legacy_cleaner_empty": 9,
+      "legacy_exact_duplicate_same_label": 6063
+    },
+    "conflicting_legacy_text_groups": 0
+  },
+  "split_information": {
+    "benchmark_report_splits": {
+      "train": {
+        "rows": 27175,
+        "class_counts": {
+          "FAKE_0": 12432,
+          "REAL_1": 14743
+        },
+        "duplicate_groups": 27148
+      },
+      "validation": {
+        "rows": 5824,
+        "class_counts": {
+          "FAKE_0": 2749,
+          "REAL_1": 3075
+        },
+        "duplicate_groups": 5819
+      },
+      "test": {
+        "rows": 5827,
+        "class_counts": {
+          "FAKE_0": 2719,
+          "REAL_1": 3108
+        },
+        "duplicate_groups": 5818
+      }
+    },
+    "fit_rows": 32999,
+    "fit_class_counts": {
+      "FAKE_0": 15181,
+      "REAL_1": 17818
+    },
+    "fit_policy": "Refit on approved train + validation rows after validation selected the configuration; final test rows are excluded.",
+    "test_rows_excluded_from_fit": 5827,
+    "duplicate_group_overlap": {
+      "train_validation": 0,
+      "train_test": 0,
+      "validation_test": 0
+    },
+    "near_duplicate_pairs_grouped": 44,
+    "duplicate_group_method": "Deterministic sparse word 3-gram SimHash, 64-bit signatures, banded candidate pairs, merge when Hamming distance <= 4; exact cleaned legacy duplicates are included in groups.",
+    "random_seed": 42
+  },
+  "class_labels": {
+    "classes_": [
+      0,
+      1
+    ],
+    "probability_mapping": {
+      "FAKE": {
+        "label": 0,
+        "probability_index": 0
+      },
+      "REAL": {
+        "label": 1,
+        "probability_index": 1
+      }
+    }
+  },
+  "preprocessing_configuration": {
+    "shared_module": "app.preprocessing.clean_text",
+    "training_import": "frontend/backend/train_model.py imports app.preprocessing.clean_text",
+    "benchmark_import": "frontend/backend/benchmark_models.py aliases app.preprocessing.clean_text as candidate_clean_text",
+    "inference_import": "frontend/backend/app/main.py imports app.preprocessing.clean_text directly",
+    "steps": [
+      "NFKC Unicode normalization and lowercase",
+      "remove http/https/www URLs consistently",
+      "normalize curly quotes and Unicode dash punctuation",
+      "expand negative contractions including can't, won't, shan't, and n't while preserving explicit negation",
+      "preserve digits and common meaningful punctuation",
+      "collapse whitespace"
+    ],
+    "output_parity": "Training and inference import the same function object; parity tests compare exact output for Unicode, URLs, contractions/negation, digits/punctuation, and whitespace examples.",
+    "packaged_artifact_history": "The unchanged candidate pickle was fit before this refactor using the prior candidate cleaner, which removed punctuation before the word vectorizer. Historical and shared cleaned text were transformed with the packaged vectorizer on all 32,999 benchmark train+validation rows; the sparse feature matrices were exactly identical (0 differing entries). The candidate model and vectorizer were not retrained or modified."
+  },
+  "evaluation_report_reference": "app/ml_model/benchmark_reports/benchmark_20261211T043847Z/benchmark_report.json",
+  "benchmark_report_run_utc": "2026-12-11T04:38:47.951786+00:00",
+  "selection_method": "All current candidate configurations scored on the shared validation set. Select by macro-F1 - 0.15 * real-as-fake FPR, then fake PR-AUC. Test rows were not used for selection.",
+  "artifact_files": {
+    "model": {
+      "filename": "fake_news_model.pkl",
+      "sha256": "3108b4d66ea516dbec04e5e5d315569f1cc23d670f47d0cc70bd8771ef77d84a"
+    },
+    "vectorizer": {
+      "filename": "tfidf_vectorizer.pkl",
+      "sha256": "a7c2572f5e45d70713b01e4ed25b746e478fe8a2426bd0cfbd3689f19dd6b84d"
+    },
+    "smoke_test": "smoke_test_candidate.py"
+  },
+  "required_interfaces": {
+    "model": [
+      "predict",
+      "predict_proba",
+      "coef_"
+    ],
+    "vectorizer": [
+      "transform",
+      "get_feature_names_out"
+    ]
+  },
+  "production_artifacts_overwritten": false,
+  "preprocessing_consistency_check": {
+    "shared_training_and_inference_function": true,
+    "parity_tests": "frontend/backend/tests/test_preprocessing_parity.py",
+    "candidate_smoke_test": "frontend/backend/app/ml_model/candidate/smoke_test_candidate.py",
+    "main_py_modified_for_response_logic": false,
+    "packaged_candidate_feature_parity": {
+      "rows_compared": 32999,
+      "vectorizer_feature_matrix_differences": 0,
+      "method": "Compare the packaged word vectorizer transforms for the historical candidate cleaner and shared cleaner on the exact benchmark train+validation rows."
+    }
+  }
+}

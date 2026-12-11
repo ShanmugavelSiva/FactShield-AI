@@ -1,5 +1,6 @@
 from pathlib import Path
 from datetime import datetime, timezone, timedelta
+from dataclasses import dataclass
 import ipaddress
 import html
 import json
@@ -13,6 +14,9 @@ from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 import os
 from google import genai
+from typing import Callable
+from app.legacy_preprocessing import clean_text as clean_legacy_text
+from app.preprocessing import clean_text as clean_candidate_text
 # =========================================================
 # APP
 # =========================================================
@@ -30,6 +34,87 @@ app.add_middleware(
 BASE_DIR = Path(__file__).resolve().parent
 MODEL_PATH = BASE_DIR / "ml_model" / "fake_news_model.pkl"
 VECTORIZER_PATH = BASE_DIR / "ml_model" / "tfidf_vectorizer.pkl"
+CANDIDATE_DIR = BASE_DIR / "ml_model" / "candidate"
+CANDIDATE_MODEL_PATH = CANDIDATE_DIR / "fake_news_model.pkl"
+CANDIDATE_VECTORIZER_PATH = CANDIDATE_DIR / "tfidf_vectorizer.pkl"
+MODEL_CONFIGS = {
+    "production": {
+        "model_path": MODEL_PATH,
+        "vectorizer_path": VECTORIZER_PATH,
+        "cleaner": clean_legacy_text,
+    },
+    "candidate": {
+        "model_path": CANDIDATE_MODEL_PATH,
+        "vectorizer_path": CANDIDATE_VECTORIZER_PATH,
+        "cleaner": clean_candidate_text,
+    },
+}
+
+
+@dataclass(frozen=True)
+class ModelBundle:
+    version: str
+    model: object
+    vectorizer: object
+    cleaner: Callable[[object], str]
+    model_path: Path
+    vectorizer_path: Path
+
+
+def resolve_model_version(value: str | None = None) -> str:
+    """Resolve explicit model selection; production is the absent-setting default."""
+    selected = os.getenv("FACTSHIELD_MODEL_VERSION", "production") if value is None else value
+    selected = str(selected or "production").strip().lower()
+    if selected not in MODEL_CONFIGS:
+        choices = "|".join(MODEL_CONFIGS)
+        raise ValueError(f"Invalid FACTSHIELD_MODEL_VERSION={selected!r}; choose {choices}.")
+    return selected
+
+
+def load_model_bundle(version: str) -> ModelBundle:
+    """Load one model, its matching vectorizer, and its matching cleaner."""
+    selected = resolve_model_version(version)
+    config = MODEL_CONFIGS[selected]
+    model_path = Path(config["model_path"])
+    vectorizer_path = Path(config["vectorizer_path"])
+    missing = [str(path) for path in (model_path, vectorizer_path) if not path.is_file()]
+    if missing:
+        raise FileNotFoundError(
+            f"The {selected} model configuration is incomplete; missing artifact(s): "
+            f"{', '.join(missing)}. No other model version was loaded."
+        )
+    try:
+        selected_model = joblib.load(model_path)
+        selected_vectorizer = joblib.load(vectorizer_path)
+    except Exception as error:
+        raise RuntimeError(f"Could not load the configured {selected} model artifacts.") from error
+
+    classes = {int(label) for label in selected_model.classes_}
+    if classes != {0, 1}:
+        raise ValueError(f"The {selected} model must expose class labels 0 and 1; found {classes}.")
+    if selected_model.coef_.shape[1] != len(selected_vectorizer.get_feature_names_out()):
+        raise ValueError(f"The {selected} model and vectorizer feature dimensions do not match.")
+    return ModelBundle(
+        version=selected,
+        model=selected_model,
+        vectorizer=selected_vectorizer,
+        cleaner=config["cleaner"],
+        model_path=model_path,
+        vectorizer_path=vectorizer_path,
+    )
+
+
+MODEL_VERSION = resolve_model_version()
+MODEL_BUNDLE = load_model_bundle(MODEL_VERSION)
+model = MODEL_BUNDLE.model
+vectorizer = MODEL_BUNDLE.vectorizer
+
+
+def clean_text(text: object) -> str:
+    """Clean with the active model's versioned preprocessing function."""
+    return MODEL_BUNDLE.cleaner(text)
+
+
 DATA_DIR = BASE_DIR / "data"
 DATA_DIR.mkdir(parents=True, exist_ok=True)
 PREDICTIONS_FILE = DATA_DIR / "predictions.json"
@@ -64,10 +149,8 @@ activity_db = load_json_list(ACTIVITY_FILE)
 # =========================================================
 # MACHINE LEARNING MODEL
 # =========================================================
-print("Loading Fake News Detection model...")
-model = joblib.load(MODEL_PATH)
-vectorizer = joblib.load(VECTORIZER_PATH)
-print("Fake News Detection model loaded successfully.")
+print(f"Loading Fake News Detection model version '{MODEL_VERSION}'...")
+print(f"Fake News Detection model version '{MODEL_VERSION}' loaded successfully.")
 # =========================================================
 # GEMINI SUMMARIZATION (keeps the backend lightweight)
 # =========================================================
@@ -473,27 +556,6 @@ RETRIEVED NEWS RESULTS:
     finally:
         client.close()
 # =========================================================
-# TEXT CLEANING
-# =========================================================
-def clean_text(text: str) -> str:
-    text = str(text).lower()
-    text = re.sub(
-        r"http\S+|www\S+|https\S+",
-        " ",
-        text
-    )
-    text = re.sub(
-        r"[^a-zA-Z\s]",
-        " ",
-        text
-    )
-    text = re.sub(
-        r"\s+",
-        " ",
-        text
-    ).strip()
-    return text
-# =========================================================
 # ACTIVITY LOGGER
 # =========================================================
 def add_activity(action: str, details: str):
@@ -523,11 +585,12 @@ def get_next_id(records):
 # =========================================================
 # KEYWORDS
 # =========================================================
-def extract_keywords(features, top_n=8):
+def extract_keywords(features, top_n=8, model_bundle: ModelBundle | None = None):
     try:
-        feature_names = vectorizer.get_feature_names_out()
+        selected = model_bundle or MODEL_BUNDLE
+        feature_names = selected.vectorizer.get_feature_names_out()
         row = features.tocoo()
-        coefficients = model.coef_[0]
+        coefficients = selected.model.coef_[0]
         scored = []
         for feature_index, value in zip(
             row.col,
@@ -771,9 +834,13 @@ def fetch_article(url: str):
 # =========================================================
 # PREDICTION HELPER
 # =========================================================
-def run_prediction(news_text: str):
-    cleaned_text = clean_text(news_text)
-    if not cleaned_text:
+def run_prediction(news_text: str, model_bundle: ModelBundle | None = None):
+    selected = model_bundle or MODEL_BUNDLE
+    # Keep the short-claim decision common across model versions. It uses the
+    # shared guard normalization that defined the existing 30-word behavior;
+    # only model feature generation uses the selected model's cleaner.
+    guard_text = clean_candidate_text(news_text)
+    if not guard_text:
         return {
             "prediction": "UNKNOWN",
             "confidence": 0.0,
@@ -788,7 +855,7 @@ def run_prediction(news_text: str):
     # Avoid misleading fake/real labels for short claims. The model was
     # trained on longer news articles, so short statements should be
     # checked separately against sources.
-    word_count = len(cleaned_text.split())
+    word_count = len(guard_text.split())
     if word_count < 30:
         return {
             "prediction": "UNKNOWN",
@@ -803,20 +870,34 @@ def run_prediction(news_text: str):
             ),
             "keywords": []
         }
-    features = vectorizer.transform(
+    cleaned_text = selected.cleaner(news_text)
+    if not cleaned_text:
+        return {
+            "prediction": "UNKNOWN",
+            "confidence": 0.0,
+            "fake_probability": 0.0,
+            "real_probability": 0.0,
+            "explanation": "The selected model's text cleaner did not produce usable text.",
+            "keywords": []
+        }
+    features = selected.vectorizer.transform(
         [cleaned_text]
     )
     prediction_value = int(
-        model.predict(features)[0]
+        selected.model.predict(features)[0]
     )
-    probabilities = model.predict_proba(
+    probabilities = selected.model.predict_proba(
         features
     )[0]
+    class_indices = {
+        int(class_label): index
+        for index, class_label in enumerate(selected.model.classes_)
+    }
     fake_probability = float(
-        probabilities[0]
+        probabilities[class_indices[0]]
     )
     real_probability = float(
-        probabilities[1]
+        probabilities[class_indices[1]]
     )
     if prediction_value == 0:
         prediction = "FAKE"
@@ -834,9 +915,7 @@ def run_prediction(news_text: str):
             "the article that are more similar to the real-news "
             "examples used during training."
         )
-    keywords = extract_keywords(
-        features
-    )
+    keywords = extract_keywords(features, model_bundle=selected)
     return {
         "prediction": prediction,
         "confidence": confidence,
