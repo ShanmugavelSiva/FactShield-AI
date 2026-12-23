@@ -8,6 +8,7 @@ import Register from './pages/Register'
 import Dashboard from './pages/Dashboard'
 import AnalyzeNews from './pages/AnalyzeNews'
 import FactVerification from './pages/FactVerification'
+import EvidenceExplorer from './pages/EvidenceExplorer'
 import Summarizer from './pages/Summarizer'
 import PredictionHistory from './pages/PredictionHistory'
 import Profile from './pages/Profile'
@@ -31,6 +32,7 @@ export default function App() {
       <Route element={<DashboardLayout />}>
         <Route path="dashboard" element={<ProtectedRoute><Dashboard /></ProtectedRoute>} />
         <Route path="verify" element={<ProtectedRoute><FactVerification /></ProtectedRoute>} />
+        <Route path="evidence" element={<ProtectedRoute><EvidenceExplorer /></ProtectedRoute>} />
         <Route path="summarize" element={<ProtectedRoute><Summarizer /></ProtectedRoute>} />
         <Route path="history" element={<ProtectedRoute><PredictionHistory /></ProtectedRoute>} />
         <Route path="profile" element={<ProtectedRoute><Profile /></ProtectedRoute>} />

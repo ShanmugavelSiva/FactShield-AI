@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { Link } from 'react-router-dom'
 import { motion } from 'framer-motion'
 import toast from 'react-hot-toast'
 import {
@@ -292,6 +293,12 @@ export default function AnalyzeNews() {
       )}
 
       {factCheck && <FactCheckResult result={factCheck} />}
+
+      {factCheck && (
+        <Link to="/evidence" state={{ text: factCheck.claim }} className="btn-secondary">
+          <Search className="h-4 w-4" /> Explore evidence claim by claim
+        </Link>
+      )}
 
       {factCheckError && (
         <div className="card mt-6 border border-amber-500/40 bg-amber-50 text-sm text-amber-900 dark:bg-amber-950/30 dark:text-amber-200">

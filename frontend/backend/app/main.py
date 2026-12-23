@@ -6,6 +6,7 @@ import html
 import json
 import re
 import socket
+import unicodedata
 from urllib.parse import urljoin, urlparse
 import joblib
 import requests
@@ -15,6 +16,8 @@ from fastapi.middleware.cors import CORSMiddleware
 import os
 from google import genai
 from typing import Callable
+from app.evidence.models import InvestigateRequest, Investigation
+from app.evidence.service import investigate
 from app.legacy_preprocessing import clean_text as clean_legacy_text
 from app.preprocessing import clean_text as clean_candidate_text
 # =========================================================
@@ -281,6 +284,9 @@ def build_fact_check_queries(claim: str, max_queries: int = 6) -> list:
         related_terms = [term for term in terms if term.lower() not in entity_words]
         if related_terms:
             queries.append(f"{entity} {' '.join(related_terms[:4])}")
+    non_latin_query = _build_non_latin_query(text)
+    if non_latin_query:
+        queries.insert(0, non_latin_query)
     unique = []
     seen = set()
     for query in queries:
@@ -292,6 +298,41 @@ def build_fact_check_queries(claim: str, max_queries: int = 6) -> list:
         if len(unique) >= max(1, max_queries):
             break
     return unique
+# English editions return almost nothing for these scripts. Keys are the first word of the
+# Unicode character name. Kana comes first because Japanese text also contains CJK characters.
+NEWS_EDITIONS_BY_SCRIPT = {
+    "HIRAGANA": {"hl": "ja", "gl": "JP", "ceid": "JP:ja"},
+    "KATAKANA": {"hl": "ja", "gl": "JP", "ceid": "JP:ja"},
+    "CJK": {"hl": "zh-CN", "gl": "CN", "ceid": "CN:zh-Hans"},
+    "HANGUL": {"hl": "ko", "gl": "KR", "ceid": "KR:ko"},
+    "TAMIL": {"hl": "ta", "gl": "IN", "ceid": "IN:ta"},
+    "DEVANAGARI": {"hl": "hi", "gl": "IN", "ceid": "IN:hi"},
+    "TELUGU": {"hl": "te", "gl": "IN", "ceid": "IN:te"},
+    "MALAYALAM": {"hl": "ml", "gl": "IN", "ceid": "IN:ml"},
+    "BENGALI": {"hl": "bn", "gl": "IN", "ceid": "IN:bn"},
+    "GUJARATI": {"hl": "gu", "gl": "IN", "ceid": "IN:gu"},
+    "GURMUKHI": {"hl": "pa", "gl": "IN", "ceid": "IN:pa"},
+    "CYRILLIC": {"hl": "ru", "gl": "RU", "ceid": "RU:ru"},
+    "ARABIC": {"hl": "ar", "gl": "EG", "ceid": "EG:ar"},
+}
+def _news_edition_for(non_latin_query: str) -> dict | None:
+    """Return the news edition matching the query's script, if one is known."""
+    scripts = {unicodedata.name(char, " ").split(" ")[0] for char in non_latin_query if char.isalpha()}
+    return next((edition for script, edition in NEWS_EDITIONS_BY_SCRIPT.items() if script in scripts), None)
+def _is_non_latin(word: str) -> bool:
+    """True for words in scripts such as Tamil, Devanagari, Cyrillic or Chinese."""
+    return any(
+        char.isalpha() and not unicodedata.name(char, "").startswith(("LATIN", "FULLWIDTH LATIN"))
+        for char in word
+    )
+def _build_non_latin_query(text: str) -> str:
+    """Search a mostly non-Latin claim with its own words; return "" for any other claim."""
+    words = [word.strip(" .,:;!?\"'()[]“”‘’।。，！？") for word in text.split()]
+    words = [word for word in words if word]
+    if not words or sum(map(_is_non_latin, words)) * 2 < len(words):
+        return ""
+    # Slice as well, because some scripts do not separate words with spaces.
+    return " ".join(words[:8])[:100].strip()
 def _parse_google_news_feed(content: bytes, limit: int) -> list:
     """Parse RSS as XML (not HTML) and normalize Google News item fields."""
     import xml.etree.ElementTree as ET
@@ -383,6 +424,9 @@ def search_google_news(claim: str, limit: int = 6) -> dict:
         {"hl": "en-IN", "gl": "IN", "ceid": "IN:en"},
         {"hl": "en-US", "gl": "US", "ceid": "US:en"},
     ]
+    local_edition = _news_edition_for(_build_non_latin_query(claim))
+    if local_edition:
+        locales = [local_edition, locales[0]]
     def fetch_query(query: str, locale: dict, source_quota: int = 2) -> int:
         nonlocal successful_feeds
         if query not in queries_tried:
@@ -552,6 +596,32 @@ RETRIEVED NEWS RESULTS:
         raise HTTPException(
             status_code=502,
             detail="The source assessment failed. Please retry in a moment.",
+        ) from error
+    finally:
+        client.close()
+def generate_evidence_json(prompt: str) -> object:
+    """Run one Evidence Explorer prompt; return parsed JSON, or None if it is unparseable."""
+    api_key = os.getenv("GEMINI_API_KEY")
+    if not api_key:
+        raise HTTPException(
+            status_code=503,
+            detail="Evidence investigation is not configured: GEMINI_API_KEY is missing.",
+        )
+    client = genai.Client(api_key=api_key)
+    try:
+        response = client.models.generate_content(
+            model=FACTCHECK_MODEL,
+            contents=prompt,
+            config={"response_mime_type": "application/json"},
+        )
+        return json.loads(response.text or "")
+    except json.JSONDecodeError:
+        return None
+    except Exception as error:
+        print(f"Gemini evidence request error: {error}")
+        raise HTTPException(
+            status_code=502,
+            detail="The evidence assessment failed. Please retry in a moment.",
         ) from error
     finally:
         client.close()
@@ -1350,6 +1420,15 @@ def fact_check_endpoint(data: dict):
     if not claim:
         raise HTTPException(status_code=400, detail="Please provide a claim to fact-check.")
     return generate_fact_check(claim)
+@app.post("/evidence/investigate", response_model=Investigation)
+def investigate_evidence(request: InvestigateRequest):
+    """Split text into claims and assess each one against retrieved, quoted sources."""
+    investigation = investigate(request.text, search_google_news, generate_evidence_json)
+    add_activity(
+        "Evidence investigation",
+        f"{len(investigation.claims)} claim(s) investigated: {investigation.verdict.value}",
+    )
+    return investigation
 @app.get("/verify/history")
 def verify_history():
     items = sorted(

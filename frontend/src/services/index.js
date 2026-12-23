@@ -20,6 +20,11 @@ export const verificationService = {
   getHistory: (params) => api.get('/verify/history', { params }),
 }
 
+export const evidenceService = {
+  // Several searches and two AI calls run per investigation, so allow more than the default 30s.
+  investigate: (text) => api.post('/evidence/investigate', { text }, { timeout: 120000 }),
+}
+
 export const summarizerService = {
   summarize: (text) => api.post('/summarize', { text }),
 }

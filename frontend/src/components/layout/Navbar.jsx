@@ -8,6 +8,7 @@ const navLinks = [
   { to: '/dashboard', label: 'Dashboard' },
   { to: '/analyze', label: 'Analyze' },
   { to: '/verify', label: 'Verify Facts' },
+  { to: '/evidence', label: 'Evidence' },
   { to: '/summarize', label: 'Summarize' },
   { to: '/history', label: 'History' },
 ]
@@ -27,7 +28,7 @@ export default function Navbar() {
           </span>
         </Link>
 
-        <div className="hidden items-center gap-6 md:flex">
+        <div className="hidden items-center gap-6 lg:flex">
           {isAuthenticated ? (
             <>
               {navLinks.map((link) => (
@@ -70,7 +71,7 @@ export default function Navbar() {
           </button>
 
           {isAuthenticated && (
-            <div className="hidden items-center gap-2 md:flex">
+            <div className="hidden items-center gap-2 lg:flex">
               <Link to="/profile" className="flex items-center gap-2 rounded-lg px-3 py-2 text-sm hover:bg-slate-100 dark:hover:bg-slate-800">
                 <User className="h-4 w-4" />
                 {user?.username}
@@ -82,7 +83,7 @@ export default function Navbar() {
           )}
 
           <button
-            className="rounded-lg p-2 md:hidden"
+            className="rounded-lg p-2 lg:hidden"
             onClick={() => setMobileOpen(!mobileOpen)}
             aria-label="Toggle menu"
           >
@@ -92,7 +93,7 @@ export default function Navbar() {
       </nav>
 
       {mobileOpen && (
-        <div className="border-t border-slate-200 px-4 py-4 dark:border-slate-800 md:hidden">
+        <div className="border-t border-slate-200 px-4 py-4 dark:border-slate-800 lg:hidden">
           <div className="flex flex-col gap-3">
             {isAuthenticated ? (
               <>
