@@ -715,6 +715,61 @@ class ExtraSearchQueryTests(unittest.TestCase):
                 self.assertEqual(self.suggest(text), [])
 
 
+class NumberWordQueryTests(unittest.TestCase):
+    """Evaluation cases Q3 and E4 searched without "T20" and "5G"."""
+
+    def first(self, claim):
+        return backend.build_fact_check_queries(claim)[0]
+
+    def test_evaluation_claims_keep_their_number_words(self):
+        self.assertEqual(
+            backend.build_fact_check_queries("India has never won the men's T20 World Cup."),
+            ["India never won men's T20 World Cup", "World Cup India never won men's T20"],
+        )
+        self.assertEqual(self.first("5G mobile networks cause COVID-19."), "5G mobile networks cause COVID-19")
+
+    def test_letter_and_digit_terms_are_kept(self):
+        for term in (
+            "T20", "5G", "4G", "5g", "COVID-19", "covid-19", "COVID19", "H1N1", "G20", "F-16", "MH370",
+            "A320neo", "GPT-4o", "Chandrayaan-3", "SM-G991B", "PM2.5", "5G-enabled", "3D",
+        ):
+            with self.subTest(term):
+                self.assertEqual(self.first(f"Experts discussed {term} yesterday."), f"Experts discussed {term} yesterday")
+
+    def test_punctuation_around_terms_is_removed(self):
+        self.assertEqual(self.first('Did "T20", (5G) & 4G/COVID-19... really   change India?!'),
+                         "Did T20 5G 4G COVID-19 really change India")
+        self.assertEqual(self.first("The T20's future and the T20\u2019s sponsors"), "T20 future sponsors")
+
+    def test_counts_dates_and_units_are_still_dropped(self):
+        self.assertEqual(
+            self.first("On 3 December 2026 the 2nd shop sold 10,000 cups, 50kg sugar and 500g tea at 10am, up 20%"),
+            "December shop sold cups sugar tea",
+        )
+        self.assertEqual(self.first("A 25-year-old singer from the 1990s won 10million rupees"),
+                         "year-old singer won million rupees")
+        self.assertEqual(self.first("Mid-2024 prices rose sharply"), "Mid prices rose sharply")
+        self.assertEqual(self.first("Senate voted 52-to-48 in 2017.It cost 100k 2017It 2017so"), "Senate voted cost")
+
+    def test_links_and_handles_do_not_add_codes(self):
+        query = self.first("Bridge reopened https://t.co/a1B2c3 pic.twitter.com/z1Xi4n says @user99x")
+        for code in ("a1B2c3", "z1Xi4n", "user99x"):
+            self.assertNotIn(code, query)
+
+    def test_number_words_never_push_out_ordinary_words(self):
+        query = self.first("India Australia England Pakistan Ireland Scotland T20 5G 4G G20 H1N1")
+        self.assertEqual(query, "India Australia England Pakistan Ireland Scotland T20 5G 4G")
+        long_words = [letter * 25 for letter in "abcdef"]
+        self.assertEqual(self.first(" ".join(long_words) + " T20"), " ".join(long_words) + " T20")
+        long_words = [letter * 25 for letter in "abcde"] + ["f" * 30]
+        self.assertEqual(self.first(" ".join(long_words) + " T20"), " ".join(long_words))
+
+    def test_non_latin_claims_do_not_gain_a_bare_code_search(self):
+        queries = backend.build_fact_check_queries("5G கோபுரங்கள் கொரோனாவை பரப்புகின்றன")
+        self.assertEqual(len(queries), 1)
+        self.assertNotEqual(queries[0], "5G")
+
+
 class ExistingFactCheckCompatibilityTests(unittest.TestCase):
     def test_fact_check_response_shape_is_unchanged(self):
         with patch.dict(os.environ, {"GEMINI_API_KEY": "test"}), \

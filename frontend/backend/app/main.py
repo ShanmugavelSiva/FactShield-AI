@@ -205,6 +205,37 @@ def generate_summary(article_text: str) -> str:
 # LOW-COST SOURCE LOOKUP + FACT CHECKING
 # =========================================================
 FACTCHECK_MODEL = os.getenv("GEMINI_FACTCHECK_MODEL", GEMINI_MODEL)
+# Letters and digits that belong together (T20, 5G, COVID-19, PM2.5), not quantities or dates.
+_QUERY_TOKEN = re.compile(r"[A-Za-z0-9][A-Za-z0-9'-]*(?:(?<=\d)\.\d[A-Za-z0-9-]*)*")
+_QUERY_WORD = re.compile(r"[A-Za-z][A-Za-z'-]{2,}")
+_QUANTITY = re.compile(
+    r"\d+(?:\.\d+)?(?:st|nd|rd|th|s|am|pm|hrs?|km|kmph|kg|mg|cm|mm|m|mn|bn|cr|ft|ml|[a-z]{3,})"
+    r"|\d{2,}g|(?:1|\d{2,})k|rs\d+(?:\.\d+)?|(?:19|20)\d\d[a-z]+"
+)
+_LINK_OR_HANDLE = re.compile(r"https?://|www\.|\.[a-z]{2,}/|@", re.IGNORECASE)
+def _number_word(token: str) -> str:
+    """Return the token if it is a term such as T20 or COVID-19, otherwise an empty string."""
+    token = re.sub(r"'s?$", "", token.strip("'-"))
+    if len(token) > 24:
+        return ""
+    parts = token.split("-")
+    for index, part in enumerate(parts):
+        if re.search(r"[A-Za-z]", part) and re.search(r"\d", part):
+            if not _QUANTITY.fullmatch(part.lower()):
+                return token
+        elif index and part.isdigit() and not parts[0].isdigit() and parts[index - 1].isalpha() and not re.fullmatch(r"(?:19|20)\d\d", part):
+            return token
+    return ""
+def _join_terms(terms: list, limit: int, prefix: str = "") -> str:
+    """Join the first ordinary terms, plus up to three number-words that never displace them."""
+    ordinary = [index for index, (_, word) in enumerate(terms) if word][:limit]
+    chosen = set(ordinary)
+    def joined(indexes):
+        return " ".join(([prefix] if prefix else []) + [terms[index][0] for index in sorted(indexes)])
+    for index in [index for index, (_, word) in enumerate(terms) if not word][:3]:
+        if len(joined(chosen | {index})) <= 160:
+            chosen.add(index)
+    return joined(chosen)
 def build_fact_check_queries(claim: str, max_queries: int = 6) -> list:
     """Build diverse, time-aware search queries without treating model memory as evidence."""
     text = str(claim or "").strip()
@@ -261,17 +292,32 @@ def build_fact_check_queries(claim: str, max_queries: int = 6) -> list:
         "official", "officials", "recently", "actually", "apparently", "supposedly",
         "would", "could", "should", "will", "because", "while", "whose", "whom",
     }
+    # Pairs of (search term, its ordinary word); the word is empty for terms such as T20.
     terms = []
     seen_terms = set()
-    for word in re.findall(r"[A-Za-z][A-Za-z'-]{2,}", text):
-        lowered = word.lower().strip("'-")
-        if lowered in stop_words or len(lowered) < 3 or lowered in seen_terms:
-            continue
-        seen_terms.add(lowered)
-        terms.append(word.strip("'-"))
-    if terms:
+    # Digits inside links and handles are identifiers, not search terms.
+    searchable = " ".join(
+        re.sub(r"\d", " ", part) if _LINK_OR_HANDLE.search(part) else part for part in text.split()
+    )
+    for token in _QUERY_TOKEN.findall(searchable):
+        words = []
+        for word in _QUERY_WORD.findall(token):
+            word = word.strip("'-")
+            lowered = word.lower()
+            if lowered in stop_words or len(lowered) < 3 or lowered in seen_terms:
+                continue
+            seen_terms.add(lowered)
+            words.append(word)
+        number_word = _number_word(token)
+        if not number_word:
+            terms.extend((word, word.lower()) for word in words)
+        elif words or number_word.lower() not in seen_terms:
+            seen_terms.add(number_word.lower())
+            terms.append((number_word, words[0].lower() if words else ""))
+    non_latin_query = _build_non_latin_query(text)
+    if any(word for _, word in terms) or (terms and not non_latin_query):
         # A concise, claim-specific fallback query.
-        queries.append(" ".join(terms[:6]))
+        queries.append(_join_terms(terms, 6))
     entity_matches = re.findall(
         r"\b(?:[A-Z][a-z]+|[A-Z]{2,})(?:[ .'-]+(?:[A-Z][a-z]+|[A-Z]{2,})){1,3}\b",
         text,
@@ -283,10 +329,12 @@ def build_fact_check_queries(claim: str, max_queries: int = 6) -> list:
             entities.append(entity)
     for entity in entities[:2]:
         entity_words = set(re.findall(r"[a-z]+", entity.lower()))
-        related_terms = [term for term in terms if term.lower() not in entity_words]
+        related_terms = [
+            (term, "" if word in entity_words else word)
+            for term, word in terms if term.lower() not in entity_words
+        ]
         if related_terms:
-            queries.append(f"{entity} {' '.join(related_terms[:4])}")
-    non_latin_query = _build_non_latin_query(text)
+            queries.append(_join_terms(related_terms, 4, prefix=entity))
     if non_latin_query:
         queries.insert(0, non_latin_query)
     unique = []
