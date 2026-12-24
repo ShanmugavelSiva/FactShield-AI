@@ -7,7 +7,7 @@ a later hybrid retriever can replace the news search without changing the API.
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
 from typing import Callable
 
@@ -23,6 +23,7 @@ from app.evidence.models import (
 
 SOURCES_PER_CLAIM = 5
 SEARCH_WORKERS = 3
+_EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
 Search = Callable[[str, int], dict]
 
 
@@ -30,16 +31,23 @@ def parse_published_at(value: object) -> str | None:
     """Convert an RSS date to ISO 8601 UTC; never guess when it is missing or invalid."""
     try:
         parsed = parsedate_to_datetime(str(value or ""))
-    except (TypeError, ValueError):
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=timezone.utc)
+        parsed = parsed.astimezone(timezone.utc)
+    except (TypeError, ValueError, OverflowError):
         return None
-    if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=timezone.utc)
-    return parsed.astimezone(timezone.utc).isoformat()
+    # Feeds send the Unix epoch, in any time zone, when they have no date.
+    if abs(parsed - _EPOCH) <= timedelta(days=1):
+        return None
+    return parsed.isoformat()
 
 
 def _search_status(result: dict) -> SearchStatus:
     if result["sources"]:
         return SearchStatus.RESULTS_FOUND
+    # A search that partly failed cannot show that nothing exists.
+    if result.get("feed_errors"):
+        return SearchStatus.SEARCH_UNAVAILABLE
     # No query means nothing was searchable in the claim, which is not an outage.
     if result["feed_available"] or not result["queries_tried"]:
         return SearchStatus.NO_MATCHES
@@ -98,7 +106,7 @@ def investigate(text: str, search: Search, generate_json: GenerateJson) -> Inves
     for (claim_id, claim), result in zip(claims_by_id.items(), results):
         status = _search_status(result)
         verdict, explanation, evidence, conflicting = resolve_assessment(
-            raw.get(claim_id), sources_by_id
+            raw.get(claim_id), sources_by_id, claim.text
         )
         if verdict is Verdict.UNVERIFIED and not evidence and status is not SearchStatus.RESULTS_FOUND:
             explanation = _unretrieved_explanation(status)
@@ -119,7 +127,7 @@ def investigate(text: str, search: Search, generate_json: GenerateJson) -> Inves
     verdict, explanation = overall_verdict([claim.verdict for claim in investigated])
     if sources:
         overall_status = SearchStatus.RESULTS_FOUND
-    elif any(_search_status(result) is SearchStatus.NO_MATCHES for result in results):
+    elif all(_search_status(result) is SearchStatus.NO_MATCHES for result in results):
         overall_status = SearchStatus.NO_MATCHES
     else:
         overall_status = SearchStatus.SEARCH_UNAVAILABLE

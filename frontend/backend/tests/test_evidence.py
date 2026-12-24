@@ -4,11 +4,16 @@ from __future__ import annotations
 
 import os
 import sys
+import unicodedata
 import unittest
+from datetime import datetime, timedelta, timezone
+from email.utils import format_datetime
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
+from urllib.parse import parse_qs, urlsplit
 
+import requests
 from fastapi.testclient import TestClient
 
 BACKEND_DIR = Path(__file__).resolve().parents[1]
@@ -228,6 +233,72 @@ class InvestigateApiTests(unittest.TestCase):
                 self.assertNotIn(text, body["claims"][0]["explanation"])
                 self.assertIn("[E1]", body["claims"][0]["explanation"])
 
+    def test_explanation_shows_only_quoted_evidence(self):
+        # From evaluation case E6: true, but not stated by any quoted source.
+        outside = "Artemis II was a flyby and did not land astronauts"
+        flight = "The Artemis II astronauts have flown around the moon"
+        for verdict, stance in (("REFUTED", "contradicts"), ("SUPPORTED", "supports"), ("MISLEADING", "contradicts")):
+            with self.subTest(verdict):
+                claim = self.run_single(
+                    [assessment(verdict, ("E1", stance, flight), explanation=f"{outside} [E1].")],
+                    article(flight, "https://example.com/flight"),
+                )["claims"][0]
+                self.assertEqual(claim["verdict"], verdict)
+                self.assertNotIn(outside, claim["explanation"])
+                self.assertIn(flight, claim["explanation"])
+                self.assertIn("[E1]", claim["explanation"])
+
+    def test_forecast_cannot_settle_a_claim_about_what_happened(self):
+        # The first headline is from evaluation case E3.
+        forecasts = [
+            "US Federal Reserve Expected to Raise Rates by 25 BPS as Trump Urges Policymakers to Cut",
+            "Fed likely to raise rates this week",
+            "Why the Fed may raise rates further",
+            "Economists forecast a Fed rate rise",
+            "ரெப்போ வட்டி விகிதம் உயரும் என எதிர்பார்க்கப்படுகிறது",
+        ]
+        for headline in forecasts:
+            with self.subTest(headline):
+                claim = self.run_single(
+                    [assessment("REFUTED", ("E1", "contradicts", headline))],
+                    article(headline, "https://example.com/forecast"),
+                )["claims"][0]
+                self.assertEqual(claim["verdict"], "UNVERIFIED")
+                self.assertEqual(claim["evidence"][0]["stance"], "context")
+
+    def test_forecast_does_not_weaken_a_report_of_the_event(self):
+        forecast = "Fed Expected to Raise Rates by 25 BPS"
+        report = "US Fed raises interest rates by 25 basis points and signals two more next year"
+        claim = self.run_single(
+            [assessment("REFUTED", ("E1", "contradicts", forecast), ("E2", "contradicts", report))],
+            article(forecast, "https://example.com/forecast"), article(report, "https://example.com/report"),
+        )["claims"][0]
+        self.assertEqual(claim["verdict"], "REFUTED")
+        self.assertEqual([item["stance"] for item in claim["evidence"]], ["context", "contradicts"])
+        self.assertNotIn("[E1]", claim["explanation"])
+
+    def test_forecast_can_settle_a_claim_about_a_forecast(self):
+        text = "The Fed is expected to raise rates."
+        headline = "Fed expected to raise rates next week"
+        body = self.run_case(
+            text, claims_payload(text), found(article(headline, "https://example.com/a")),
+            [assessment("SUPPORTED", ("E1", "supports", headline))],
+        )
+        self.assertEqual(body["verdict"], "SUPPORTED")
+
+    def test_reports_that_only_look_like_forecasts_still_count(self):
+        for headline in (
+            "Riverton bridge reopened in May after repairs",
+            "Riverton bridge reopens earlier than expected",
+            "Will the bridge collapse? Officials put viral claim to rest",
+        ):
+            with self.subTest(headline):
+                body = self.run_single(
+                    [assessment("SUPPORTED", ("E1", "supports", headline))],
+                    article(headline, "https://example.com/a"),
+                )
+                self.assertEqual(body["verdict"], "SUPPORTED")
+
     def test_unusable_or_missing_assessment_is_unverified(self):
         for assessments in ([], [assessment("PROBABLY", ("E1", "supports", OPENED))]):
             with self.subTest(assessments):
@@ -303,6 +374,92 @@ class ClaimExtractionTests(unittest.TestCase):
             with self.subTest(payload):
                 self.assertEqual([c.text for c in extract_claims(BRIDGE, lambda _: payload)], [BRIDGE])
 
+    def extract(self, text, *claims):
+        payload = {"claims": [{"text": claim, "excerpt": excerpt} for claim, excerpt in claims]}
+        return [claim.text for claim in extract_claims(text, lambda _: payload)]
+
+    def test_dropped_qualifier_is_restored(self):
+        cases = [
+            # Evaluation case T4: "for the first time" was dropped.
+            ("இந்தியா 2026 இல் முதன்முறையாக டி20 உலகக் கோப்பையை வென்றது.", "இந்தியா 2026 இல் டி20 உலகக் கோப்பையை வென்றது."),
+            ("India won the T20 World Cup for the first time in 2026.", "India won the T20 World Cup in 2026."),
+            ("Only Riverton approved the plan.", "Riverton approved the plan."),
+            ("Riverton has never won the cup.", "Riverton has won the cup."),
+            ("The mayor did not resign.", "The mayor resigned."),
+            ("The mayor didn’t resign.", "The mayor resigned."),
+            ("Officials denied the bridge reopened.", "The bridge reopened."),
+            ("All schools closed on Monday.", "Schools closed on Monday."),
+            ("Riverton won the cup again.", "Riverton won the cup."),
+            ("கரூர் மட்டுமே திட்டத்தை ஏற்றது.", "கரூர் திட்டத்தை ஏற்றது."),
+            ("கரூர் ஒருபோதும் கோப்பையை வென்றதில்லை.", "கரூர் கோப்பையை வென்றது."),
+        ]
+        for text, shortened in cases:
+            with self.subTest(text):
+                self.assertEqual(self.extract(text, (shortened, text)), [text])
+
+    def test_dropped_qualifier_is_restored_when_the_excerpt_is_trimmed_too(self):
+        text = "India won the cup in 2026 for the first time."
+        self.assertEqual(self.extract(text, ("India won the cup in 2026.", "India won the cup in 2026")), [text])
+
+    def test_reversed_claim_is_replaced_not_kept_beside_the_original(self):
+        second = "They had never won it before."
+        claims = self.extract(
+            f"Riverton won the cup. {second}",
+            ("Riverton won the cup.", "Riverton won the cup."), ("Riverton had won the cup before.", second),
+        )
+        self.assertEqual(claims, ["Riverton won the cup.", f"Riverton won the cup. {second}"])
+
+    def test_only_the_claim_that_lost_the_qualifier_changes(self):
+        claims = self.extract(
+            "Riverton won its first cup and Dale scored twice.",
+            ("Riverton won a cup.", "Riverton won its first cup"), ("Dale scored twice.", "Dale scored twice"),
+        )
+        self.assertEqual(claims, ["Riverton won its first cup and Dale scored twice.", "Dale scored twice."])
+
+    def test_restored_claim_keeps_its_subject(self):
+        cases = [
+            # The excerpt alone would not say who won.
+            ("Riverton beat Dale and won its first cup.", "won its first cup", "Riverton won a cup.",
+             "Riverton beat Dale and won its first cup."),
+            # A pronoun needs the sentence that names the person.
+            ("The mayor spoke. He never resigned.", "He never resigned.", "The mayor resigned.",
+             "The mayor spoke. He never resigned."),
+            ("The mayor spoke. He was angry. He never resigned.", "He never resigned.", "The mayor resigned.",
+             "The mayor spoke. He was angry. He never resigned."),
+            ("முதல்வர் பேசினார். அவர் ஒருபோதும் ராஜினாமா செய்யவில்லை.", "அவர் ஒருபோதும் ராஜினாமா செய்யவில்லை.",
+             "முதல்வர் ராஜினாமா செய்தார்.", "முதல்வர் பேசினார். அவர் ஒருபோதும் ராஜினாமா செய்யவில்லை."),
+            # An unrelated earlier sentence is not pulled in.
+            ("Dale lost. Riverton won its first cup.", "Riverton won its first cup.", "Riverton won a cup.",
+             "Riverton won its first cup."),
+            # Every sentence the claim came from is kept.
+            ("Riverton won its first cup. Only Dale objected.", "Riverton won its first cup. Only Dale objected.",
+             "Riverton won a cup and Dale objected.", "Riverton won its first cup. Only Dale objected."),
+        ]
+        for text, excerpt, shortened, expected in cases:
+            with self.subTest(text):
+                self.assertEqual(self.extract(text, (shortened, excerpt)), [expected])
+
+    def test_restored_claim_is_what_gets_searched_and_assessed(self):
+        text = "Riverton beat Dale and won its first cup."
+        replies = [{"claims": [{"text": "Riverton won a cup.", "excerpt": "won its first cup"}]}, {"assessments": []}]
+        with patch.object(backend, "generate_evidence_json", side_effect=replies) as llm, \
+                patch.object(backend, "search_google_news", return_value=found(article(OPENED, "https://e.com/a"))) as search, \
+                patch.object(backend, "add_activity"):
+            body = TestClient(backend.app).post("/evidence/investigate", json={"text": text}).json()
+        self.assertEqual(search.call_args.args[0], text)
+        self.assertIn(text, llm.call_args_list[1].args[0])
+        self.assertEqual(body["claims"][0]["text"], text)
+
+    def test_faithful_claims_are_unchanged(self):
+        cases = [
+            ("India won its first cup.", "India won the cup for the first time."),
+            ("முதல்வர் பாலத்தை திறந்தார்.", "பாலத்தை தலைவர் திறந்தார்."),
+            (BRIDGE, "The Riverton bridge reopened."),
+        ]
+        for text, claim in cases:
+            with self.subTest(text):
+                self.assertEqual(self.extract(text, (claim, text)), [claim])
+
     def test_claims_are_deduplicated_and_capped(self):
         sentences = [f"Event number {n} happened." for n in range(MAX_CLAIMS + 3)]
         payload = claims_payload(sentences[0], *sentences)
@@ -320,8 +477,22 @@ class RuleTests(unittest.TestCase):
                 self.assertEqual(overall_verdict(verdicts)[0], expected)
 
     def test_unusable_dates_are_not_guessed(self):
-        self.assertIsNone(parse_published_at(""))
-        self.assertIsNone(parse_published_at("last week"))
+        for value in (
+            None, "", "last week", "Mon, 99 Foo 2026 09:00:00 GMT", "0",
+            # Evaluation case Q3: the feed sends the Unix epoch when it has no date.
+            "Thu, 01 Jan 1970 00:00:00 GMT", "Thu, 01 Jan 1970 05:30:00 +0530", "Wed, 31 Dec 1969 16:00:00 -0800",
+        ):
+            with self.subTest(value):
+                self.assertIsNone(parse_published_at(value))
+
+    def test_valid_dates_are_converted_to_utc(self):
+        for value, expected in {
+            "Wed, 23 Dec 2026 08:12:27 GMT": "2026-12-23T08:12:27+00:00",
+            "Thu, 24 Dec 2026 02:00:00 +0530": "2026-12-23T20:30:00+00:00",
+            "Fri, 02 Jan 1998 10:00:00 GMT": "1998-01-02T10:00:00+00:00",
+        }.items():
+            with self.subTest(value):
+                self.assertEqual(parse_published_at(value), expected)
 
 
 class NonLatinSearchTests(unittest.TestCase):
@@ -372,6 +543,176 @@ class NonLatinSearchTests(unittest.TestCase):
         get.assert_not_called()
         self.assertEqual(body["search_status"], "NO_MATCHES")
         self.assertNotIn("unavailable", body["claims"][0]["explanation"])
+
+
+def feed_response(*items, status=200, headers=None):
+    """A real requests.Response, so status and header handling is exercised."""
+    response = requests.Response()
+    response.status_code = status
+    response.headers.update(headers or {})
+    entries = "".join(
+        f"<item><title>{title}</title><link>https://example.com/{n}</link><pubDate>{date}</pubDate></item>"
+        for n, (title, date) in enumerate(items)
+    )
+    response._content = f"<rss><channel>{entries}</channel></rss>".encode()
+    return response
+
+
+class NewsFeedTests(unittest.TestCase):
+    DATE = "Wed, 23 Dec 2026 08:12:27 GMT"
+
+    def setUp(self):
+        for target, name, kwargs in (
+            (backend, "_news_cooldown_until", {"new": 0.0}),
+            (backend.time, "sleep", {}),
+            (backend.requests, "get", {}),
+            (backend, "_generate_extra_search_queries", {"return_value": []}),
+            (backend, "add_activity", {}),
+        ):
+            patcher = patch.object(target, name, **kwargs)
+            setattr(self, name.strip("_"), patcher.start())
+            self.addCleanup(patcher.stop)
+
+    def investigate(self, text=BRIDGE):
+        with patch.object(backend, "generate_evidence_json", return_value=claims_payload(text)):
+            return TestClient(backend.app).post("/evidence/investigate", json={"text": text}).json()
+
+    def test_short_retry_after_is_respected_and_the_query_retried(self):
+        self.get.side_effect = [
+            feed_response(status=429, headers={"Retry-After": "3"}), *[feed_response(("Result", self.DATE))] * 9
+        ]
+        result = backend.search_google_news(BRIDGE, 5)
+        self.sleep.assert_called_once_with(3)
+        self.assertEqual(len(result["sources"]), 1)
+
+    def test_missing_or_invalid_retry_after_uses_a_default_backoff(self):
+        for headers in ({}, {"Retry-After": "soon"}, {"Retry-After": "-5"}):
+            with self.subTest(headers):
+                self.sleep.reset_mock()
+                self.get.side_effect = [feed_response(status=429, headers=headers), *[feed_response()] * 9]
+                backend.search_google_news(BRIDGE, 5)
+                self.sleep.assert_called_once()
+                self.assertGreaterEqual(self.sleep.call_args.args[0], 1)
+
+    def test_long_retry_after_stops_all_requests_until_it_has_passed(self):
+        later = format_datetime(datetime.now(timezone.utc) + timedelta(minutes=10), usegmt=True)
+        for value in ("600", later):
+            with self.subTest(value), patch.object(backend, "_news_cooldown_until", 0.0):
+                self.get.reset_mock()
+                self.get.side_effect = [feed_response(status=429, headers={"Retry-After": value})]
+                self.assertFalse(backend.search_google_news(BRIDGE, 5)["feed_available"])
+                self.assertFalse(backend.search_google_news("Another claim entirely", 5)["feed_available"])
+                self.assertEqual(self.get.call_count, 1)
+                self.sleep.assert_not_called()
+                now = backend.time.monotonic()
+                self.get.side_effect = [feed_response(("Result", self.DATE))] * 9
+                with patch.object(backend.time, "monotonic", return_value=now + 601):
+                    self.assertTrue(backend.search_google_news(BRIDGE, 5)["sources"])
+
+    def test_extreme_retry_after_cannot_block_search_for_more_than_an_hour(self):
+        for value in ("999999999", "Fri, 31 Dec 9999 23:59:59 GMT"):
+            with self.subTest(value), patch.object(backend, "_news_cooldown_until", 0.0):
+                self.get.side_effect = [feed_response(status=429, headers={"Retry-After": value})]
+                backend.search_google_news(BRIDGE, 5)
+                now = backend.time.monotonic()
+                self.get.side_effect = [feed_response(("Result", self.DATE))] * 9
+                with patch.object(backend.time, "monotonic", return_value=now + 3500):
+                    self.assertFalse(backend.search_google_news(BRIDGE, 5)["feed_available"])
+                with patch.object(backend.time, "monotonic", return_value=now + 3601):
+                    self.assertTrue(backend.search_google_news(BRIDGE, 5)["sources"])
+
+    def test_retry_after_within_an_hour_is_respected_in_full(self):
+        self.get.side_effect = [feed_response(status=429, headers={"Retry-After": "1800"})]
+        backend.search_google_news(BRIDGE, 5)
+        remaining = backend._news_cooldown_until - backend.time.monotonic()
+        self.assertAlmostEqual(remaining, 1800, delta=5)
+
+    def test_repeated_429_gives_up_after_one_retry(self):
+        self.get.side_effect = [feed_response(status=429)] * 2
+        result = backend.search_google_news(BRIDGE, 5)
+        self.assertEqual(self.get.call_count, 2)
+        self.assertFalse(result["feed_available"])
+        self.generate_extra_search_queries.assert_not_called()
+
+    def test_rate_limited_search_is_unavailable_and_has_no_evidence(self):
+        self.get.side_effect = [feed_response(status=429, headers={"Retry-After": "600"})]
+        for attempt in ("limited", "still cooling down"):
+            with self.subTest(attempt):
+                body = self.investigate()
+                self.assertEqual(body["search_status"], "SEARCH_UNAVAILABLE")
+                self.assertEqual((body["verdict"], body["sources"]), ("UNVERIFIED", []))
+                self.assertEqual(body["claims"][0]["evidence"], [])
+                self.assertIn("unavailable", body["claims"][0]["explanation"])
+
+    def test_partly_failed_search_is_not_reported_as_no_results(self):
+        self.get.side_effect = [
+            feed_response(), feed_response(), feed_response(status=429, headers={"Retry-After": "600"})
+        ]
+        self.assertEqual(self.investigate()["search_status"], "SEARCH_UNAVAILABLE")
+
+    def test_successful_empty_search_is_no_matches(self):
+        self.get.side_effect = lambda *args, **kwargs: feed_response()
+        self.assertEqual(self.investigate()["search_status"], "NO_MATCHES")
+
+    def test_results_found_before_a_rate_limit_are_kept(self):
+        self.get.side_effect = [
+            feed_response(("Result", self.DATE)), feed_response(status=429, headers={"Retry-After": "600"})
+        ]
+        self.assertEqual(len(backend.search_google_news(BRIDGE, 5)["sources"]), 1)
+
+    def test_epoch_date_is_never_shown_or_sent_to_gemini(self):
+        epoch = "Thu, 01 Jan 1970 00:00:00 GMT"
+        self.get.side_effect = lambda *args, **kwargs: feed_response(("Undated", epoch), ("Dated", self.DATE))
+        dates = {item["title"]: item["published_at"] for item in backend.search_google_news(BRIDGE, 5)["sources"]}
+        self.assertEqual(dates, {"Undated": "", "Dated": self.DATE})
+        gemini = MagicMock()
+        gemini.models.generate_content.return_value = SimpleNamespace(text="{}")
+        with patch.dict(os.environ, {"GEMINI_API_KEY": "test"}), \
+                patch.object(backend.genai, "Client", return_value=gemini):
+            body = TestClient(backend.app).post("/fact-check", json={"claim": BRIDGE}).json()
+        prompt = gemini.models.generate_content.call_args.kwargs["contents"]
+        self.assertNotIn("1970", prompt + str(body))
+        self.assertIn("Published: Unknown", prompt)
+
+    def test_tamil_query_survives_url_encoding(self):
+        self.get.side_effect = lambda *args, **kwargs: feed_response()
+        claim = "ரிசர்வ் வங்கி ரெப்போ வட்டி விகிதத்தை உயர்த்தியது"
+        backend.search_google_news(unicodedata.normalize("NFD", claim), 5)
+        call = self.get.call_args_list[0]
+        url = requests.Request("GET", call.args[0], params=call.kwargs["params"]).prepare().url
+        self.assertTrue(url.isascii())
+        self.assertEqual(parse_qs(urlsplit(url).query)["q"], [claim])
+
+    def test_long_tamil_query_is_not_cut_inside_a_word(self):
+        text = "தமிழ்நாட்டுக்கொள்கைவிளக்கக்குறிப்பேட்டுத்திருத்தங்கள் வெளியீடு " * 4
+        query = backend.build_fact_check_queries(text)[0]
+        self.assertLessEqual(len(query), 100)
+        self.assertLessEqual(set(query.split()), set(text.split()))
+
+
+class ExtraSearchQueryTests(unittest.TestCase):
+    def suggest(self, text):
+        gemini = MagicMock()
+        gemini.models.generate_content.return_value = SimpleNamespace(text=text)
+        with patch.dict(os.environ, {"GEMINI_API_KEY": "test"}), \
+                patch.object(backend.genai, "Client", return_value=gemini):
+            return backend._generate_extra_search_queries("claim", ["tried"], max_queries=2)
+
+    def test_malformed_suggestions_never_become_searches(self):
+        # Evaluation cases E4 and E8 searched for "[json", "[json]" and "[".
+        good = ["5G virus myth", "கரூர் நூலகம்"]
+        listed = '"5G virus myth",\n  "கரூர் நூலகம்"'
+        for text in (
+            f"[json\n[\n  {listed}\n]", f"[json]\n[\n  {listed}\n]", f"```json\n[{listed}]\n```",
+            f"[{listed}", f'{{"queries": [{listed}', f'{{"queries": [{listed}]}}', "- 5G virus myth\n- கரூர் நூலகம்",
+        ):
+            with self.subTest(text):
+                self.assertEqual(self.suggest(text), good)
+
+    def test_unusable_suggestions_are_dropped(self):
+        for text in ("", "[json", "[\n]", "{}", "null", '["[", "json", "?"]', '{"queries": null}'):
+            with self.subTest(text):
+                self.assertEqual(self.suggest(text), [])
 
 
 class ExistingFactCheckCompatibilityTests(unittest.TestCase):

@@ -6,7 +6,9 @@ import html
 import json
 import re
 import socket
+import time
 import unicodedata
+from email.utils import parsedate_to_datetime
 from urllib.parse import urljoin, urlparse
 import joblib
 import requests
@@ -17,7 +19,7 @@ import os
 from google import genai
 from typing import Callable
 from app.evidence.models import InvestigateRequest, Investigation
-from app.evidence.service import investigate
+from app.evidence.service import investigate, parse_published_at
 from app.legacy_preprocessing import clean_text as clean_legacy_text
 from app.preprocessing import clean_text as clean_candidate_text
 # =========================================================
@@ -325,14 +327,24 @@ def _is_non_latin(word: str) -> bool:
         char.isalpha() and not unicodedata.name(char, "").startswith(("LATIN", "FULLWIDTH LATIN"))
         for char in word
     )
+MAX_NON_LATIN_QUERY_CHARS = 100
 def _build_non_latin_query(text: str) -> str:
     """Search a mostly non-Latin claim with its own words; return "" for any other claim."""
+    text = unicodedata.normalize("NFC", text)
     words = [word.strip(" .,:;!?\"'()[]“”‘’।。，！？") for word in text.split()]
     words = [word for word in words if word]
     if not words or sum(map(_is_non_latin, words)) * 2 < len(words):
         return ""
-    # Slice as well, because some scripts do not separate words with spaces.
-    return " ".join(words[:8])[:100].strip()
+    words = words[:8]
+    while len(words) > 1 and len(" ".join(words)) > MAX_NON_LATIN_QUERY_CHARS:
+        words.pop()
+    query = " ".join(words)
+    # A single long word is normal in scripts written without spaces. Cut it, but never
+    # between a letter and its combining vowel sign.
+    end = min(len(query), MAX_NON_LATIN_QUERY_CHARS)
+    while end < len(query) and end > 1 and unicodedata.category(query[end]).startswith("M"):
+        end -= 1
+    return query[:end]
 def _parse_google_news_feed(content: bytes, limit: int) -> list:
     """Parse RSS as XML (not HTML) and normalize Google News item fields."""
     import xml.etree.ElementTree as ET
@@ -352,6 +364,8 @@ def _parse_google_news_feed(content: bytes, limit: int) -> list:
         raw_description = html.unescape(raw_description)
         description = BeautifulSoup(raw_description, "html.parser").get_text(" ", strip=True)
         published_at = (item.findtext("pubDate") or "").strip()
+        if parse_published_at(published_at) is None:
+            published_at = ""
         results.append({
             "title": title[:500],
             "source": (source_name or parsed_url.netloc)[:200],
@@ -362,6 +376,70 @@ def _parse_google_news_feed(content: bytes, limit: int) -> list:
         if len(results) >= limit:
             break
     return results
+NEWS_DEFAULT_BACKOFF_SECONDS = 2
+NEWS_MAX_INLINE_WAIT_SECONDS = 5
+NEWS_COOLDOWN_SECONDS = 60
+# Obey Retry-After up to this long, so one faulty header cannot disable search until a restart.
+NEWS_MAX_COOLDOWN_SECONDS = 3600
+# Monotonic time before which no news request may be sent. Shared by all requests in this process.
+_news_cooldown_until = 0.0
+class NewsRateLimited(Exception):
+    """Google News asked us to slow down, so the search could not be completed."""
+def _news_is_cooling_down() -> bool:
+    return time.monotonic() < _news_cooldown_until
+def _retry_after_seconds(value: str | None) -> float | None:
+    """Read a Retry-After header given as seconds or as an HTTP date; None if unusable."""
+    text = str(value or "").strip()
+    if text.isascii() and text.isdigit():
+        return max(1, int(text))
+    try:
+        target = parsedate_to_datetime(text)
+        if target.tzinfo is None:
+            target = target.replace(tzinfo=timezone.utc)
+        return max(1, (target - datetime.now(timezone.utc)).total_seconds())
+    except (TypeError, ValueError, OverflowError):
+        return None
+def _fetch_news_feed(query: str, locale: dict) -> bytes:
+    """Fetch one feed. After a 429, wait briefly and retry once, or stop all news requests."""
+    global _news_cooldown_until
+    for is_retry in (False, True):
+        if _news_is_cooling_down():
+            raise NewsRateLimited("cooling down after an earlier 429")
+        response = requests.get(
+            "https://news.google.com/rss/search",
+            params={"q": query, **locale},
+            headers={
+                "User-Agent": "Mozilla/5.0 (compatible; FactShieldAI/1.2; +https://fact-shield-ai-4tf2.vercel.app)"
+            },
+            timeout=5,
+        )
+        if response.status_code != 429:
+            response.raise_for_status()
+            return response.content
+        retry_after = _retry_after_seconds(response.headers.get("Retry-After"))
+        wait = retry_after or NEWS_DEFAULT_BACKOFF_SECONDS
+        if is_retry or wait > NEWS_MAX_INLINE_WAIT_SECONDS:
+            break
+        time.sleep(wait)
+    cooldown = min(retry_after or NEWS_COOLDOWN_SECONDS, NEWS_MAX_COOLDOWN_SECONDS)
+    _news_cooldown_until = max(_news_cooldown_until, time.monotonic() + cooldown)
+    raise NewsRateLimited(f"429 received; pausing news requests for {cooldown:.0f}s")
+def _parse_query_suggestions(raw: str) -> list:
+    """Read suggested queries from JSON, or salvage them from malformed JSON or a plain list."""
+    try:
+        parsed = json.loads(raw)
+        candidates = parsed.get("queries") if isinstance(parsed, dict) else parsed
+        candidates = candidates if isinstance(candidates, list) else []
+    except ValueError:
+        # Quoted strings that are not object keys, or else one query per line.
+        quoted = re.findall(r'"([^"\n]+)"(\s*:)?', raw)
+        candidates = [value for value, is_key in quoted if not is_key] or raw.splitlines()
+    return [item for item in candidates if isinstance(item, str) and _is_usable_query(item)]
+def _is_usable_query(text: str) -> bool:
+    """Reject JSON or Markdown syntax that was mistaken for a search query."""
+    if re.search(r"[\[\]{}`]", text) or text.strip().casefold() in {"json", "queries"}:
+        return False
+    return sum(char.isalpha() for char in text) >= 2
 def _generate_extra_search_queries(claim: str, existing_queries: list, max_queries: int = 3) -> list:
     """Use Gemini only to suggest search terms when deterministic RSS searches are too narrow.
     Gemini generates queries only; it is not allowed to issue a verdict without retrieved evidence.
@@ -382,20 +460,9 @@ def _generate_extra_search_queries(claim: str, existing_queries: list, max_queri
         response = client.models.generate_content(model=FACTCHECK_MODEL, contents=prompt)
         raw = (getattr(response, "text", None) or "").strip()
         raw = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw, flags=re.IGNORECASE).strip()
-        candidates = []
-        try:
-            parsed = json.loads(raw)
-            if isinstance(parsed, list):
-                candidates = parsed
-            elif isinstance(parsed, dict):
-                candidates = parsed.get("queries", [])
-        except (json.JSONDecodeError, TypeError, ValueError):
-            candidates = [line.strip(" -*\t\"'") for line in raw.splitlines()]
         existing = {str(q).strip().casefold() for q in existing_queries}
         output = []
-        for candidate in candidates:
-            if not isinstance(candidate, str):
-                continue
+        for candidate in _parse_query_suggestions(raw):
             query = re.sub(r"\s+", " ", candidate).strip(" -*\t\"'")
             if query and len(query) <= 100 and query.casefold() not in existing and query not in output:
                 output.append(query)
@@ -429,19 +496,13 @@ def search_google_news(claim: str, limit: int = 6) -> dict:
         locales = [local_edition, locales[0]]
     def fetch_query(query: str, locale: dict, source_quota: int = 2) -> int:
         nonlocal successful_feeds
+        if _news_is_cooling_down():
+            feed_failures.append(f"{query} [{locale['gl']}]: {NewsRateLimited.__name__}")
+            return 0
         if query not in queries_tried:
             queries_tried.append(query)
         try:
-            response = requests.get(
-                "https://news.google.com/rss/search",
-                params={"q": query, **locale},
-                headers={
-                    "User-Agent": "Mozilla/5.0 (compatible; FactShieldAI/1.2; +https://fact-shield-ai-4tf2.vercel.app)"
-                },
-                timeout=5,
-            )
-            response.raise_for_status()
-            parsed_items = _parse_google_news_feed(response.content, limit=max(limit, 6))
+            parsed_items = _parse_google_news_feed(_fetch_news_feed(query, locale), limit=max(limit, 6))
             successful_feeds += 1
             added = 0
             for item in parsed_items:
@@ -470,11 +531,11 @@ def search_google_news(claim: str, limit: int = 6) -> dict:
             # Only use the US edition as a fallback when the India edition
             # contributes no unique headline for this query.
             fetch_query(query, locales[1], source_quota=2)
-        if index >= 2 and len(results) >= limit:
+        if _news_is_cooling_down() or (index >= 2 and len(results) >= limit):
             break
     # If the initial feed searches yielded too few sources, request extra query
     # ideas only; Gemini is not permitted to issue a memory-based verdict.
-    if len(results) < min(limit, 3) and successful_feeds > 0:
+    if len(results) < min(limit, 3) and successful_feeds > 0 and not _news_is_cooling_down():
         extra_queries = _generate_extra_search_queries(claim, queries_tried, max_queries=2)
         for query in extra_queries:
             added = fetch_query(query, locales[0], source_quota=2)
@@ -485,7 +546,8 @@ def search_google_news(claim: str, limit: int = 6) -> dict:
     return {
         "sources": results[:limit],
         "queries_tried": queries_tried,
-        "feed_available": successful_feeds > 0,
+        # With no results, one failed request is enough to make "nothing found" unproven.
+        "feed_available": successful_feeds > 0 and bool(results or not feed_failures),
         "feed_requests_succeeded": successful_feeds,
         "feed_errors": feed_failures[:5],
     }
@@ -521,7 +583,7 @@ def generate_fact_check(claim: str) -> dict:
             "note": "This is an AI-assisted preliminary assessment, not an official fact-check verdict.",
         }
     evidence_text = "\n\n".join(
-        f"RESULT {index}:\nSource: {item['source']}\nPublished: {item['published_at']}\nTitle: {item['title']}\nSnippet: {item['snippet']}\nURL: {item['url']}"
+        f"RESULT {index}:\nSource: {item['source']}\nPublished: {item['published_at'] or 'Unknown'}\nTitle: {item['title']}\nSnippet: {item['snippet']}\nURL: {item['url']}"
         for index, item in enumerate(sources, start=1)
     )
     prompt = f"""You are a careful, evidence-based news fact-checking assistant.
