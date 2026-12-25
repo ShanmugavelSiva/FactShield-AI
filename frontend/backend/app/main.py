@@ -8,7 +8,6 @@ import re
 import socket
 import time
 import unicodedata
-from email.utils import parsedate_to_datetime
 from urllib.parse import urljoin, urlparse
 import joblib
 import requests
@@ -22,6 +21,8 @@ from app.evidence.models import InvestigateRequest, Investigation
 from app.evidence.service import investigate, parse_published_at
 from app.legacy_preprocessing import clean_text as clean_legacy_text
 from app.preprocessing import clean_text as clean_candidate_text
+from app.rag.config import rag_enabled
+from app.retry_after import retry_after_seconds
 # =========================================================
 # APP
 # =========================================================
@@ -435,18 +436,6 @@ class NewsRateLimited(Exception):
     """Google News asked us to slow down, so the search could not be completed."""
 def _news_is_cooling_down() -> bool:
     return time.monotonic() < _news_cooldown_until
-def _retry_after_seconds(value: str | None) -> float | None:
-    """Read a Retry-After header given as seconds or as an HTTP date; None if unusable."""
-    text = str(value or "").strip()
-    if text.isascii() and text.isdigit():
-        return max(1, int(text))
-    try:
-        target = parsedate_to_datetime(text)
-        if target.tzinfo is None:
-            target = target.replace(tzinfo=timezone.utc)
-        return max(1, (target - datetime.now(timezone.utc)).total_seconds())
-    except (TypeError, ValueError, OverflowError):
-        return None
 def _fetch_news_feed(query: str, locale: dict) -> bytes:
     """Fetch one feed. After a 429, wait briefly and retry once, or stop all news requests."""
     global _news_cooldown_until
@@ -464,7 +453,7 @@ def _fetch_news_feed(query: str, locale: dict) -> bytes:
         if response.status_code != 429:
             response.raise_for_status()
             return response.content
-        retry_after = _retry_after_seconds(response.headers.get("Retry-After"))
+        retry_after = retry_after_seconds(response.headers.get("Retry-After"))
         wait = retry_after or NEWS_DEFAULT_BACKOFF_SECONDS
         if is_retry or wait > NEWS_MAX_INLINE_WAIT_SECONDS:
             break
@@ -1704,3 +1693,10 @@ def admin_activity():
     return {
         "logs": logs
     }
+# =========================================================
+# PHASE 2 (off by default; while it is off, none of its code is loaded)
+# =========================================================
+if rag_enabled():
+    from app.rag.router import connect as connect_rag, router as rag_router
+    connect_rag(search_google_news, generate_evidence_json)
+    app.include_router(rag_router)

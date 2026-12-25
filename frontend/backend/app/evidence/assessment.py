@@ -105,14 +105,18 @@ def _match_passage(quote: str, source: EvidenceSource) -> tuple[str, bool] | Non
     return None
 
 
-def _is_forecast(text: str) -> bool:
+def is_forecast(text: str) -> bool:
     return bool(_FORECAST.search(normalize_for_match(text)))
+
+
+def is_about_the_future(claim: str) -> bool:
+    return is_forecast(claim) or bool(_FUTURE.search(normalize_for_match(claim)))
 
 
 def _verified_evidence(
     raw_items: Any, sources: dict[str, EvidenceSource], claim: str
 ) -> list[EvidenceItem]:
-    claim_is_forecast = _is_forecast(claim) or bool(_FUTURE.search(normalize_for_match(claim)))
+    claim_is_forecast = is_about_the_future(claim)
     verified: list[EvidenceItem] = []
     seen: set[tuple[str, str, Stance]] = set()
     for raw in raw_items if isinstance(raw_items, list) else []:
@@ -127,7 +131,7 @@ def _verified_evidence(
         if match is None:
             continue
         passage, complete = match
-        if not complete or (_is_forecast(passage) and not claim_is_forecast):
+        if not complete or (is_forecast(passage) and not claim_is_forecast):
             # Show the full passage, but do not let a shortened quote or a forecast decide anything.
             stance = Stance.CONTEXT
         if (source.id, passage, stance) not in seen:
@@ -147,12 +151,18 @@ def resolve_assessment(
             [],
             False,
         )
-    evidence = _verified_evidence(raw.get("evidence"), sources, claim)
+    return decide_verdict(raw.get("verdict"), _verified_evidence(raw.get("evidence"), sources, claim))
+
+
+def decide_verdict(
+    raw_verdict: object, evidence: list[EvidenceItem], unsettled: str = UNSETTLED_EXPLANATION
+) -> Assessment:
+    """Accept a proposed verdict only if verified evidence backs it."""
     supports = [item for item in evidence if item.stance is Stance.SUPPORTS]
     contradicts = [item for item in evidence if item.stance is Stance.CONTRADICTS]
     conflicting = bool(supports and contradicts)
     try:
-        proposed = Verdict(str(raw.get("verdict")).upper())
+        proposed = Verdict(str(raw_verdict).upper())
     except ValueError:
         proposed = Verdict.UNVERIFIED
 
@@ -165,7 +175,7 @@ def resolve_assessment(
     if not backed:
         return (
             Verdict.UNVERIFIED,
-            UNSETTLED_EXPLANATION,
+            unsettled,
             evidence,
             conflicting,
         )
@@ -178,7 +188,7 @@ def resolve_assessment(
             True,
         )
     if proposed is Verdict.UNVERIFIED:
-        return proposed, UNSETTLED_EXPLANATION, evidence, conflicting
+        return proposed, unsettled, evidence, conflicting
     return proposed, _explain(proposed, supports, contradicts), evidence, conflicting
 
 

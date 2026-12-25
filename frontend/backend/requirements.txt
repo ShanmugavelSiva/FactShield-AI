@@ -6,3 +6,4 @@ joblib==1.5.3
 requests
 beautifulsoup4==4.15.0
 google-genai>=1.0.0,<2.0.0
+trafilatura==2.4.0

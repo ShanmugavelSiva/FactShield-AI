@@ -1,0 +1,4 @@
+# Optional: semantic search for Phase 2. Without it, search uses BM25 only.
+# Adds about 60 packages and 90 MB of memory. Not needed while FACTSHIELD_RAG_ENABLED is off.
+-r requirements.txt
+chromadb==1.5.9
