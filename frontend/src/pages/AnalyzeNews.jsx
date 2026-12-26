@@ -18,6 +18,7 @@ import Badge from '../components/common/Badge'
 import LoadingSpinner from '../components/common/LoadingSpinner'
 import { predictionService } from '../services'
 import API_BASE from '../config/api'
+import { useFeatures } from '../context/FeaturesContext'
 
 function PredictionResult({ result }) {
   const prediction = String(result?.prediction || 'UNKNOWN').toUpperCase()
@@ -194,6 +195,7 @@ function FactCheckResult({ result }) {
 }
 
 export default function AnalyzeNews() {
+  const features = useFeatures()
   const [text, setText] = useState('')
   const [url, setUrl] = useState('')
   const [mode, setMode] = useState('text')
@@ -259,8 +261,8 @@ export default function AnalyzeNews() {
   return (
     <div className="mx-auto max-w-4xl space-y-6">
       <div>
-        <h1 className="text-3xl font-bold">Analyze News</h1>
-        <p className="mt-1 text-slate-500">Compare a text-pattern ML prediction with current web evidence.</p>
+        <h1 className="text-3xl font-bold">Style check</h1>
+        <p className="mt-1 text-slate-500">A quick look at the writing style and current headlines. For full articles and quotes, use <Link to="/investigate" className="font-medium underline">Investigate</Link>.</p>
       </div>
 
       <Card>
@@ -295,8 +297,8 @@ export default function AnalyzeNews() {
       {factCheck && <FactCheckResult result={factCheck} />}
 
       {factCheck && (
-        <Link to="/evidence" state={{ text: factCheck.claim }} className="btn-secondary">
-          <Search className="h-4 w-4" /> Explore evidence claim by claim
+        <Link to={features?.investigations ? '/investigate' : '/evidence'} state={mode === 'url' && features?.investigations ? { url: url.trim() } : { text: factCheck.claim }} className="btn-secondary">
+          <Search className="h-4 w-4" /> Investigate claim by claim
         </Link>
       )}
 

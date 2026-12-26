@@ -1,19 +1,27 @@
 import { useEffect, useState } from 'react'
-import toast from 'react-hot-toast'
 import { Users, Activity, Shield, BarChart3 } from 'lucide-react'
 import { StatCard } from '../components/common/Card'
 import Badge from '../components/common/Badge'
 import { DashboardSkeleton, TableSkeleton } from '../components/common/Skeleton'
+import ErrorNotice from '../components/common/ErrorNotice'
+import { useAuth } from '../context/AuthContext'
 import { adminService } from '../services'
+import { errorMessage } from '../services/api'
 
 export default function AdminDashboard() {
   const [stats, setStats] = useState(null)
   const [users, setUsers] = useState([])
   const [logs, setLogs] = useState([])
   const [loading, setLoading] = useState(true)
+  const { isAdmin, setAdminKey } = useAuth()
+  const [key, setKey] = useState('')
+  const [error, setError] = useState('')
 
   useEffect(() => {
+    if (!isAdmin) { setLoading(false); return }
     const fetchData = async () => {
+      setLoading(true)
+      setError('')
       try {
         const [statsRes, usersRes, logsRes] = await Promise.all([
           adminService.getSystemStats(),
@@ -23,16 +31,30 @@ export default function AdminDashboard() {
         setStats(statsRes.data)
         setUsers(usersRes.data.users || [])
         setLogs(logsRes.data.logs || [])
-      } catch {
-        toast.error('Failed to load admin data')
+      } catch (err) {
+        setError(errorMessage(err))
+        if (err.response?.status === 403) setAdminKey('')
       } finally {
         setLoading(false)
       }
     }
     fetchData()
-  }, [])
+  }, [isAdmin, setAdminKey])
 
   if (loading) return <DashboardSkeleton />
+  if (!isAdmin || !stats) {
+    return (
+      <div className="card mx-auto max-w-md">
+        <h1 className="text-xl font-bold">Admin</h1>
+        <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">Enter the admin key that is set on the server.</p>
+        {error && <div className="mt-3"><ErrorNotice>{error}</ErrorNotice></div>}
+        <form className="mt-4 flex gap-2" onSubmit={(event) => { event.preventDefault(); setAdminKey(key.trim()) }}>
+          <input type="password" autoComplete="off" className="input-field" aria-label="Admin key" value={key} onChange={(event) => setKey(event.target.value)} />
+          <button type="submit" className="btn-primary" disabled={!key.trim()}>Open</button>
+        </form>
+      </div>
+    )
+  }
 
   return (
     <div className="space-y-8">

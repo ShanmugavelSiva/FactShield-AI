@@ -1,36 +1,41 @@
 from pathlib import Path
 from datetime import datetime, timezone, timedelta
 from dataclasses import dataclass
-import ipaddress
+from functools import lru_cache
 import html
 import json
 import re
-import socket
 import time
 import unicodedata
-from urllib.parse import urljoin, urlparse
+from urllib.parse import urlparse
 import joblib
 import requests
 from bs4 import BeautifulSoup
-from fastapi import FastAPI, HTTPException
+from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 import os
 from google import genai
 from typing import Callable
 from app.evidence.models import InvestigateRequest, Investigation
 from app.evidence.service import investigate, parse_published_at
+from app.limits import BodyLimit, limit
 from app.legacy_preprocessing import clean_text as clean_legacy_text
 from app.preprocessing import clean_text as clean_candidate_text
-from app.rag.config import rag_enabled
+from app.rag.config import radar_enabled, rag_enabled
 from app.retry_after import retry_after_seconds
+from app.workspace import require_admin, visible_to, without_owner, workspace_owner
 # =========================================================
 # APP
 # =========================================================
 app = FastAPI(title="FactShield AI")
+app.add_middleware(BodyLimit)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
+    allow_origins=[
+        origin.strip() for origin in os.getenv("FACTSHIELD_ALLOWED_ORIGINS", "*").split(",") if origin.strip()
+    ],
+    # The API uses no cookies. Allowing them would let any site act for a signed-in visitor.
+    allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
 )
@@ -152,6 +157,13 @@ def save_json_list(file_path: Path, data):
 predictions_db = load_json_list(PREDICTIONS_FILE)
 verifications_db = load_json_list(VERIFICATIONS_FILE)
 activity_db = load_json_list(ACTIVITY_FILE)
+def own_records(request: Request) -> tuple[list, list]:
+    """This visitor's predictions and verifications, without the internal owner id."""
+    owner = workspace_owner(request)
+    return tuple(
+        [without_owner(item) for item in records if visible_to(item, owner)]
+        for records in (predictions_db, verifications_db)
+    )
 # =========================================================
 # MACHINE LEARNING MODEL
 # =========================================================
@@ -557,7 +569,8 @@ def search_google_news(claim: str, limit: int = 6) -> dict:
             return added
         except Exception as error:
             feed_failures.append(f"{query} [{locale['gl']}]: {type(error).__name__}")
-            print(f"Google News RSS lookup failed for query {query!r} ({locale['gl']}): {error}")
+            # The query repeats the visitor's claim, so it is not written to the log.
+            print(f"Google News RSS lookup failed ({locale['gl']}): {type(error).__name__}")
             return 0
     # Ensure a minimum of three different queries are attempted; cap at six to
     # control latency. Limit contributions per query so one broad search cannot
@@ -588,6 +601,14 @@ def search_google_news(claim: str, limit: int = 6) -> dict:
         "feed_requests_succeeded": successful_feeds,
         "feed_errors": feed_failures[:5],
     }
+def latest_fact_checks(limit: int = 8) -> list:
+    """Recent fact-check headlines from Google News, in the feed's own order. Not a popularity ranking."""
+    feed = _fetch_news_feed('"fact check" when:7d', {"hl": "en-IN", "gl": "IN", "ceid": "IN:en"})
+    return [
+        {"title": item["title"].removesuffix(f" - {item['source']}"), "publisher": item["source"], "url": item["url"],
+         "publication_date": parse_published_at(item["published_at"])}
+        for item in _parse_google_news_feed(feed, limit)
+    ]
 def generate_fact_check(claim: str) -> dict:
     """Use public news RSS results as evidence, then ask Gemini to assess the claim cautiously."""
     api_key = os.getenv("GEMINI_API_KEY")
@@ -785,58 +806,6 @@ def extract_keywords(features, top_n=8, model_bundle: ModelBundle | None = None)
         print(f"Keyword extraction error: {error}")
         return []
 # =========================================================
-# URL SECURITY
-# =========================================================
-def is_safe_public_url(url: str) -> bool:
-    """
-    Only allow HTTP/HTTPS URLs pointing to public internet
-    addresses. This prevents the deployed API from fetching
-    localhost/private network resources.
-    """
-    try:
-        parsed = urlparse(url)
-        if parsed.scheme not in {"http", "https"}:
-            return False
-        hostname = parsed.hostname
-        if not hostname:
-            return False
-        # Direct IP address
-        try:
-            address = ipaddress.ip_address(hostname)
-            if (
-                address.is_private
-                or address.is_loopback
-                or address.is_link_local
-                or address.is_multicast
-                or address.is_reserved
-            ):
-                return False
-            return True
-        except ValueError:
-            # Normal domain name
-            pass
-        resolved_addresses = socket.getaddrinfo(
-            hostname,
-            None
-        )
-        for result in resolved_addresses:
-            resolved_ip = result[4][0]
-            try:
-                address = ipaddress.ip_address(resolved_ip)
-                if (
-                    address.is_private
-                    or address.is_loopback
-                    or address.is_link_local
-                    or address.is_multicast
-                    or address.is_reserved
-                ):
-                    return False
-            except ValueError:
-                return False
-        return True
-    except Exception:
-        return False
-# =========================================================
 # WEBPAGE EXTRACTION
 # =========================================================
 def extract_article_from_html(html: str):
@@ -896,110 +865,35 @@ def extract_article_from_html(html: str):
         unique_paragraphs
     )
     return title, article_text
+@lru_cache(maxsize=1)
+def _page_client():
+    # Checks every address it connects to, follows robots.txt and stops at a size limit.
+    from app.rag.http_client import SafeClient
+    return SafeClient()
 def fetch_article(url: str):
-    """
-    Fetch a public webpage and extract readable article text.
-    Follows a small number of redirects while re-validating
-    every destination.
-    """
-    current_url = url
-    max_redirects = 3
-    headers = {
-        "User-Agent": (
-            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
-            "AppleWebKit/537.36 "
-            "(KHTML, like Gecko) "
-            "Chrome/140 Safari/537.36"
-        ),
-        "Accept": "text/html,application/xhtml+xml"
-    }
-    session = requests.Session()
-    for _ in range(max_redirects + 1):
-        if not is_safe_public_url(current_url):
-            raise ValueError(
-                "The provided URL is not a valid public webpage."
-            )
-        response = session.get(
-            current_url,
-            headers=headers,
-            timeout=15,
-            allow_redirects=False
-        )
-        # Handle redirects manually
-        if response.status_code in {
-            301,
-            302,
-            303,
-            307,
-            308
-        }:
-            location = response.headers.get(
-                "Location"
-            )
-            if not location:
-                raise ValueError(
-                    "The webpage returned an invalid redirect."
-                )
-            current_url = urljoin(
-                current_url,
-                location
-            )
-            continue
-        response.raise_for_status()
-        content_type = (
-            response.headers.get(
-                "content-type",
-                ""
-            ).lower()
-        )
-        if (
-            "text/html" not in content_type
-            and "application/xhtml+xml" not in content_type
-        ):
-            raise ValueError(
-                "The provided URL does not point to an HTML webpage."
-            )
-        # Prevent unnecessarily large downloads
-        content_length = response.headers.get(
-            "content-length"
-        )
-        if content_length:
-            try:
-                if int(content_length) > 2_000_000:
-                    raise ValueError(
-                        "The webpage is too large to process."
-                    )
-            except ValueError:
-                pass
-        if len(response.content) > 2_000_000:
-            raise ValueError(
-                "The webpage is too large to process."
-            )
-        encoding = (
-            response.encoding
-            or response.apparent_encoding
-            or "utf-8"
-        )
-        html = response.content.decode(
-            encoding,
-            errors="ignore"
-        )
-        title, article_text = extract_article_from_html(
-            html
-        )
-        if len(article_text.split()) < 30:
-            raise ValueError(
-                "Could not extract enough readable article text "
-                "from this webpage."
-            )
-        return {
-            "final_url": current_url,
-            "title": title,
-            "text": article_text
-        }
-    raise ValueError(
-        "Too many webpage redirects."
-    )
+    """Fetch a public webpage and extract readable article text."""
+    from app.rag.http_client import FetchError
+    from app.rag.models import FailureReason
+    try:
+        page = _page_client().get(url)
+    except FetchError as error:
+        if error.reason is FailureReason.TIMEOUT:
+            raise requests.Timeout from error
+        raise ValueError({
+            FailureReason.INVALID_URL: "The provided URL is not a valid public webpage.",
+            FailureReason.UNSAFE_URL: "The provided URL is not a valid public webpage.",
+            FailureReason.DNS_FAILED: "The provided URL is not a valid public webpage.",
+            FailureReason.NOT_HTML: "The provided URL does not point to an HTML webpage.",
+            FailureReason.TOO_LARGE: "The webpage is too large to process.",
+            FailureReason.TOO_MANY_REDIRECTS: "Too many webpage redirects.",
+            FailureReason.ACCESS_DENIED: "The publisher does not allow this page to be read automatically.",
+            FailureReason.ROBOTS_DISALLOWED: "The publisher does not allow this page to be read automatically.",
+        }.get(error.reason, "Unable to fetch the webpage. Please check the URL and try again.")) from error
+    from app.rag.extractor import decode_html
+    title, article_text = extract_article_from_html(decode_html(page.body, page.headers.get("content-type", "")))
+    if len(article_text.split()) < 30:
+        raise ValueError("Could not extract enough readable article text from this webpage.")
+    return {"final_url": page.url, "title": title, "text": article_text}
 # =========================================================
 # PREDICTION HELPER
 # =========================================================
@@ -1116,31 +1010,30 @@ def get_current_user():
     return current_user
 @app.put("/auth/me")
 def update_current_user(data: dict):
+    # This is one demo identity for all visitors, so nobody's name or email is stored in it.
+    profile = dict(current_user)
     full_name = data.get("full_name")
     username = data.get("username")
     email = data.get("email")
     if full_name is not None:
         full_name = str(full_name).strip()
         if full_name:
-            current_user["full_name"] = full_name
+            profile["full_name"] = full_name
     if username is not None:
         username = str(username).strip()
         if username:
-            current_user["username"] = username
+            profile["username"] = username
     if email is not None:
         email = str(email).strip()
         if email:
-            current_user["email"] = email
-    add_activity(
-        "Profile",
-        "User profile updated"
-    )
-    return current_user
+            profile["email"] = email
+    return profile
 # =========================================================
 # DASHBOARD
 # =========================================================
 @app.get("/dashboard/stats")
-def dashboard_stats():
+def dashboard_stats(request: Request):
+    predictions_db, verifications_db = own_records(request)
     fake_count = sum(
         1
         for item in predictions_db
@@ -1190,7 +1083,8 @@ def dashboard_stats():
         "real": real_count
     }
 @app.get("/dashboard/charts")
-def dashboard_charts():
+def dashboard_charts(request: Request):
+    predictions_db, _ = own_records(request)
     fake_count = sum(
         1
         for item in predictions_db
@@ -1263,7 +1157,8 @@ def dashboard_charts():
 # TEXT PREDICTION
 # =========================================================
 @app.post("/predict")
-def predict(data: dict):
+def predict(data: dict, request: Request):
+    owner = workspace_owner(request)
     news_text = data.get(
         "news_text",
         ""
@@ -1307,7 +1202,7 @@ def predict(data: dict):
         ).isoformat()
     }
     predictions_db.append(
-        prediction_record
+        prediction_record | ({"owner": owner} if owner else {})
     )
     save_json_list(
         PREDICTIONS_FILE,
@@ -1321,8 +1216,9 @@ def predict(data: dict):
 # =========================================================
 # URL PREDICTION
 # =========================================================
-@app.post("/predict/url")
-def predict_url(data: dict):
+@app.post("/predict/url", dependencies=[Depends(limit("predict-url", 60, 600))])
+def predict_url(data: dict, request: Request):
+    owner = workspace_owner(request)
     url = data.get(
         "url",
         ""
@@ -1398,7 +1294,7 @@ def predict_url(data: dict):
             ).isoformat()
         }
         predictions_db.append(
-            prediction_record
+            prediction_record | ({"owner": owner} if owner else {})
         )
         save_json_list(
             PREDICTIONS_FILE,
@@ -1408,7 +1304,7 @@ def predict_url(data: dict):
             "URL Prediction",
             (
                 f"{result['prediction']} prediction executed "
-                f"for {article['final_url']}"
+                f"for {urlparse(article['final_url']).hostname}"
             )
         )
         return prediction_record
@@ -1467,7 +1363,8 @@ def predict_url(data: dict):
 # FACT VERIFICATION
 # =========================================================
 @app.post("/verify")
-def verify(data: dict):
+def verify(data: dict, request: Request):
+    owner = workspace_owner(request)
     claim = data.get(
         "claim",
         ""
@@ -1502,7 +1399,7 @@ def verify(data: dict):
         ).isoformat()
     }
     verifications_db.append(
-        verification_record
+        verification_record | ({"owner": owner} if owner else {})
     )
     save_json_list(
         VERIFICATIONS_FILE,
@@ -1513,13 +1410,13 @@ def verify(data: dict):
         "Fact verification request submitted"
     )
     return verification_record
-@app.post("/fact-check")
+@app.post("/fact-check", dependencies=[Depends(limit("fact-check", 60, 600))])
 def fact_check_endpoint(data: dict):
     claim = str(data.get("claim", "")).strip()
     if not claim:
         raise HTTPException(status_code=400, detail="Please provide a claim to fact-check.")
     return generate_fact_check(claim)
-@app.post("/evidence/investigate", response_model=Investigation)
+@app.post("/evidence/investigate", response_model=Investigation, dependencies=[Depends(limit("evidence", 60, 600))])
 def investigate_evidence(request: InvestigateRequest):
     """Split text into claims and assess each one against retrieved, quoted sources."""
     investigation = investigate(request.text, search_google_news, generate_evidence_json)
@@ -1529,9 +1426,9 @@ def investigate_evidence(request: InvestigateRequest):
     )
     return investigation
 @app.get("/verify/history")
-def verify_history():
+def verify_history(request: Request):
     items = sorted(
-        verifications_db,
+        own_records(request)[1],
         key=lambda item: item.get(
             "created_at",
             ""
@@ -1544,7 +1441,7 @@ def verify_history():
 # =========================================================
 # AI SUMMARIZER
 # =========================================================
-@app.post("/summarize")
+@app.post("/summarize", dependencies=[Depends(limit("summarize", 60, 600))])
 def summarize(data: dict):
     text = str(data.get("text", "")).strip()
     if not text:
@@ -1558,9 +1455,9 @@ def summarize(data: dict):
 # PREDICTION HISTORY
 # =========================================================
 @app.get("/history")
-def history():
+def history(request: Request):
     items = sorted(
-        predictions_db,
+        own_records(request)[0],
         key=lambda item: item.get(
             "created_at",
             ""
@@ -1572,9 +1469,9 @@ def history():
     }
 @app.get("/history/{prediction_id}")
 def history_by_id(
-    prediction_id: int
+    prediction_id: int, request: Request
 ):
-    for item in predictions_db:
+    for item in own_records(request)[0]:
         if int(
             item.get(
                 "id",
@@ -1587,8 +1484,9 @@ def history_by_id(
     }
 @app.delete("/history/{prediction_id}")
 def delete_history(
-    prediction_id: int
+    prediction_id: int, request: Request
 ):
+    owner = workspace_owner(request)
     original_length = len(
         predictions_db
     )
@@ -1601,6 +1499,7 @@ def delete_history(
                 0
             )
         ) != prediction_id
+        or not visible_to(item, owner)
     ]
     if len(
         predictions_db
@@ -1624,7 +1523,7 @@ def delete_history(
 # =========================================================
 # ADMIN
 # =========================================================
-@app.get("/admin/stats")
+@app.get("/admin/stats", dependencies=[Depends(require_admin)])
 def admin_stats():
     fake_count = sum(
         1
@@ -1660,7 +1559,7 @@ def admin_stats():
         "fake": fake_count,
         "real": real_count
     }
-@app.get("/admin/users")
+@app.get("/admin/users", dependencies=[Depends(require_admin)])
 def admin_users():
     return {
         "users": [
@@ -1680,7 +1579,7 @@ def admin_users():
             }
         ]
     }
-@app.get("/admin/activity")
+@app.get("/admin/activity", dependencies=[Depends(require_admin)])
 def admin_activity():
     logs = sorted(
         activity_db,
@@ -1693,10 +1592,14 @@ def admin_activity():
     return {
         "logs": logs
     }
+@app.get("/features")
+def features():
+    """Which optional parts this server has, so the website shows only what works."""
+    return {"investigations": rag_enabled(), "radar": rag_enabled() and radar_enabled()}
 # =========================================================
 # PHASE 2 (off by default; while it is off, none of its code is loaded)
 # =========================================================
 if rag_enabled():
     from app.rag.router import connect as connect_rag, router as rag_router
-    connect_rag(search_google_news, generate_evidence_json)
+    connect_rag(search_google_news, generate_evidence_json, run_prediction, latest_fact_checks)
     app.include_router(rag_router)

@@ -31,11 +31,7 @@ export default function Summarizer() {
       setSummary('')
       setCopied(false)
 
-      console.log('Sending text:', text)
-
       const response = await summarizerService.summarize(text)
-
-      console.log('API response:', response.data)
 
       setSummary(response.data.summary)
 

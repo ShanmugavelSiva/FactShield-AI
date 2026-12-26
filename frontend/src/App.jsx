@@ -1,43 +1,56 @@
-import { Routes, Route } from 'react-router-dom'
-import { MainLayout, AuthLayout, DashboardLayout } from './components/layout/Layout'
-import { ProtectedRoute, PublicRoute } from './components/common/ProtectedRoute'
-
+import { Suspense, lazy } from 'react'
+import { Navigate, Route, Routes } from 'react-router-dom'
+import { DashboardLayout, MainLayout } from './components/layout/Layout'
+import FeatureGate from './components/common/FeatureGate'
+import LoadingSpinner from './components/common/LoadingSpinner'
 import Home from './pages/Home'
-import Login from './pages/Login'
-import Register from './pages/Register'
-import Dashboard from './pages/Dashboard'
-import AnalyzeNews from './pages/AnalyzeNews'
-import FactVerification from './pages/FactVerification'
-import EvidenceExplorer from './pages/EvidenceExplorer'
-import Summarizer from './pages/Summarizer'
-import PredictionHistory from './pages/PredictionHistory'
-import Profile from './pages/Profile'
-import AdminDashboard from './pages/AdminDashboard'
+
+// Pages are loaded when they are opened, so the first visit stays small.
+const Investigate = lazy(() => import('./pages/Investigate'))
+const InvestigationDetail = lazy(() => import('./pages/InvestigationDetail'))
+const Investigations = lazy(() => import('./pages/Investigations'))
+const Compare = lazy(() => import('./pages/Compare'))
+const SharedReport = lazy(() => import('./pages/SharedReport'))
+const AnalyzeNews = lazy(() => import('./pages/AnalyzeNews'))
+const EvidenceExplorer = lazy(() => import('./pages/EvidenceExplorer'))
+const Dashboard = lazy(() => import('./pages/Dashboard'))
+const Summarizer = lazy(() => import('./pages/Summarizer'))
+const PredictionHistory = lazy(() => import('./pages/PredictionHistory'))
+const Profile = lazy(() => import('./pages/Profile'))
+const AdminDashboard = lazy(() => import('./pages/AdminDashboard'))
+
+const loading = <div className="flex min-h-[50vh] items-center justify-center"><LoadingSpinner size="lg" /></div>
+const gated = (page) => <FeatureGate>{page}</FeatureGate>
 
 export default function App() {
   return (
-    <Routes>
-      <Route element={<MainLayout />}>
-        <Route index element={<Home />} />
-        <Route path="analyze" element={
-          <ProtectedRoute><AnalyzeNews /></ProtectedRoute>
-        } />
-      </Route>
+    <Suspense fallback={loading}>
+      <Routes>
+        <Route element={<MainLayout />}>
+          <Route index element={<Home />} />
+        </Route>
 
-      <Route element={<AuthLayout />}>
-        <Route path="login" element={<PublicRoute><Login /></PublicRoute>} />
-        <Route path="register" element={<PublicRoute><Register /></PublicRoute>} />
-      </Route>
-
-      <Route element={<DashboardLayout />}>
-        <Route path="dashboard" element={<ProtectedRoute><Dashboard /></ProtectedRoute>} />
-        <Route path="verify" element={<ProtectedRoute><FactVerification /></ProtectedRoute>} />
-        <Route path="evidence" element={<ProtectedRoute><EvidenceExplorer /></ProtectedRoute>} />
-        <Route path="summarize" element={<ProtectedRoute><Summarizer /></ProtectedRoute>} />
-        <Route path="history" element={<ProtectedRoute><PredictionHistory /></ProtectedRoute>} />
-        <Route path="profile" element={<ProtectedRoute><Profile /></ProtectedRoute>} />
-        <Route path="admin" element={<ProtectedRoute adminOnly><AdminDashboard /></ProtectedRoute>} />
-      </Route>
-    </Routes>
+        <Route element={<DashboardLayout />}>
+          <Route path="investigate" element={gated(<Investigate />)} />
+          <Route path="investigations" element={gated(<Investigations />)} />
+          <Route path="investigations/:id" element={gated(<InvestigationDetail />)} />
+          <Route path="compare" element={gated(<Compare />)} />
+          <Route path="comparisons/:id" element={gated(<Compare />)} />
+          <Route path="shared/:token" element={<SharedReport />} />
+          <Route path="analyze" element={<AnalyzeNews />} />
+          <Route path="evidence" element={<EvidenceExplorer />} />
+          <Route path="dashboard" element={<Dashboard />} />
+          <Route path="summarize" element={<Summarizer />} />
+          <Route path="history" element={<PredictionHistory />} />
+          <Route path="profile" element={<Profile />} />
+          <Route path="admin" element={<AdminDashboard />} />
+          {/* Sign-in never checked a password, and "Verify Facts" never checked a fact. */}
+          <Route path="login" element={<Navigate to="/profile" replace />} />
+          <Route path="register" element={<Navigate to="/profile" replace />} />
+          <Route path="verify" element={<Navigate to="/investigate" replace />} />
+          <Route path="*" element={<div className="card text-center"><h1 className="text-xl font-bold">Page not found</h1></div>} />
+        </Route>
+      </Routes>
+    </Suspense>
   )
 }

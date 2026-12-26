@@ -5,47 +5,53 @@ Off by default. Set `FACTSHIELD_RAG_ENABLED=true` before starting the backend to
 | Milestone | Status |
 |---|---|
 | M0 Feasibility | Done |
-| M1 Article ingestion | Done |
+| M1 Article ingestion | Done, checked live |
 | M2 Passages | Done |
-| M3 Hybrid search (BM25, Qwen3, ChromaDB, RRF) | Done |
-| M4 Reranking | **DEFERRED, not implemented** |
-| M5 Evidence-grounded assessment | Done, tested with mocks only |
-| M6 Follow-up questions | Not started |
-| M7 Frontend, evaluation, deployment preparation | Not started |
-
-## Why M4 is deferred
-
-- **Memory:** a cross-encoder is another model of several hundred megabytes. Render's free plan has
-  512 MB for the whole service. The backend with Phase 2 on already used about 267 MB, and Qwen3
-  needs about 1.2 GB of its own in Ollama.
-- **Little to gain yet:** in the M3 evaluation (25 questions, 25 passages) a relevant passage was in the
-  top 5 for every question. The assessment step receives the top 6, so their order matters less.
-
-Reconsider it if a larger evaluation shows relevant passages missing from the top 6, and either the
-hosting plan has enough memory (roughly 2 GB, to be measured) or a hosted reranking service is approved. It would go between
-`HybridRetriever.search` and `number_sentences`.
+| M3 Hybrid search (BM25, Qwen3, ChromaDB, RRF) | Done, checked with real embeddings |
+| M4 Cross-encoder reranking | **DEFERRED, not implemented.** A light passage selection is used instead |
+| M5 Evidence-grounded assessment | Implemented. Retrieval checked live, Gemini step tested with mocks only |
+| M6 Follow-up questions, comparison, timeline, reports, sharing | Implemented, tested with mocks only |
+| M7 Frontend integration | Done, checked in a browser with faked outside services |
 
 ## How a verdict is made
 
 1. Gemini splits the submission into claims (Phase 1 code).
 2. Google News finds articles, and the ingestor reads those that allow it.
-3. Hybrid search picks passages for each claim.
-4. Every sentence gets an id: `S2-5` is the fifth retrieved sentence of source 2, and `S2-0` is its headline.
+3. Hybrid search picks passages for each claim, and `ranking.py` removes near-copies.
+4. Every sentence gets an id: `S2-5` is sentence 5 of source 2, and `S2-0` is its headline.
 5. Gemini returns ids, stances and a verdict. It returns no quotes, URLs or explanations.
 6. Code looks up each id, copies the exact sentence and applies the Phase 1 verdict rules.
 
-If Gemini is unavailable, claims have no verdict (`null`) instead of an invented one. The machine
-learning classifier is not used here.
+If Gemini is unavailable, claims have no verdict (`null`) instead of an invented one. A submitted
+article, or a copy of it, never counts as evidence for itself. The machine learning classifier is
+shown as a separate style signal and never affects a verdict.
 
-## Settings
+## Follow-up questions and comparisons
 
-| Variable | Default |
-|---|---|
-| `FACTSHIELD_RAG_ENABLED` | off |
-| `FACTSHIELD_RAG_DATA` | `app/data/rag` |
-| `FACTSHIELD_OLLAMA_URL` | `http://127.0.0.1:11434` |
-| `FACTSHIELD_EMBEDDING_MODEL` | `qwen3-embedding:0.6b` |
+Here Gemini does write sentences. Each one must cite listed evidence. Code removes a sentence if it
+cites nothing valid, or contains a number or a quotation that the cited evidence does not. Code
+cannot prove that a sentence has the right meaning, so the interface shows the exact quotes with it.
 
-Semantic search also needs `pip install -r requirements-rag.txt`. Without it, search uses BM25 only.
+## M4: what is used instead of a cross-encoder
 
-Do not switch this on for a public server until the API has authentication and rate limiting.
+`ranking.py` keeps the order from rank fusion, drops near-copies and takes at most three passages per
+publisher. It does not judge meaning. Measured on 25 questions over 25 passages, top 6 passages:
+
+| | Relevant passage first | Recall | Publishers |
+|---|---|---|---|
+| Rank fusion only | 19 of 25 | 0.97 | 1.92 |
+| With light selection | 19 of 25 | 0.96 | 2.12 |
+
+So it adds some source variety and costs a little recall. It does not make the ranking more accurate.
+
+A cross-encoder stays deferred because it is another model of several hundred megabytes, and a
+relevant passage was already in the top 6 for every question. Reconsider it if a larger evaluation
+shows relevant passages missing, and the host has roughly 2 GB of memory (to be measured) or a hosted
+reranking service is approved. It would replace the call to `select_passages`.
+
+## Evaluation
+
+`evaluation/live_check.py` checks three known claims on the real internet, with at most 6 Gemini
+requests and 20 other requests. Tests never use the network or Gemini.
+
+Settings, memory and hosting are described in [DEPLOYMENT.md](../../DEPLOYMENT.md).

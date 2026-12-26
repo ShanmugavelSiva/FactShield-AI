@@ -588,7 +588,7 @@ class ApiTests(unittest.TestCase):
         ingestor = web.ingestor()
         app.dependency_overrides[get_ingestor] = lambda: ingestor
         app.dependency_overrides[get_retriever] = lambda: HybridRetriever(ingestor.store)
-        return TestClient(app)
+        return TestClient(app, headers={"X-Workspace-Key": "k" * 32})
 
     def test_article_and_status(self):
         client = self.client(FakeWeb({PAGE: reply(body=page())}))
@@ -597,10 +597,14 @@ class ApiTests(unittest.TestCase):
         self.assertEqual((response.status_code, data["extraction_status"]), (200, "FULL_ARTICLE"))
         self.assertNotIn("article_text", data)
         self.assertEqual(data["passages"], 1)
-        found = client.post("/evidence/v2/search", json={"query": "T20 World Cup final"}).json()
+        found = client.post("/evidence/v2/search", json={
+            "query": "T20 World Cup final", "article_ids": [data["article_id"]],
+        }).json()
         self.assertEqual((found["keyword_search"], found["semantic_search"]), ("OK", "UNAVAILABLE"))
         self.assertEqual(found["results"][0]["chunk"]["canonical_url"], PAGE)
         self.assertEqual(client.post("/evidence/v2/search", json={"query": " "}).status_code, 422)
+        # Without naming articles, a search would show what other people have looked up.
+        self.assertEqual(client.post("/evidence/v2/search", json={"query": "T20"}).status_code, 422)
         self.assertEqual(len(data["text_preview"]), 300)
         self.assertEqual(client.get(f"/evidence/v2/articles/{data['article_id']}").json(), data)
         self.assertEqual(client.get("/evidence/v2/articles/art_unknown").status_code, 404)
@@ -636,7 +640,7 @@ import json
 from fastapi.testclient import TestClient
 from app import main
 from tests.test_ingestion import PAGE, FakeWeb, page, reply
-client = TestClient(main.app)
+client = TestClient(main.app, headers={"X-Workspace-Key": "k" * 32})
 if main.rag_enabled():
     from app.rag.retriever import HybridRetriever
     from app.rag.router import get_ingestor, get_retriever

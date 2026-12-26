@@ -2,20 +2,15 @@ import { useState } from 'react'
 import { useLocation } from 'react-router-dom'
 import toast from 'react-hot-toast'
 import clsx from 'clsx'
-import { AlertTriangle, CheckCircle2, CircleHelp, ExternalLink, Search, XCircle } from 'lucide-react'
+import { ExternalLink, Search } from 'lucide-react'
 
 import Card from '../components/common/Card'
 import LoadingSpinner from '../components/common/LoadingSpinner'
+import VerdictPill from '../components/common/VerdictPill'
 import { evidenceService } from '../services'
+import { errorMessage } from '../services/api'
 
 const MAX_CHARS = 8000
-
-const verdicts = {
-  SUPPORTED: { label: 'Supported', icon: CheckCircle2, className: 'bg-emerald-100 text-emerald-800 dark:bg-emerald-900 dark:text-emerald-200' },
-  REFUTED: { label: 'Refuted', icon: XCircle, className: 'bg-red-100 text-red-800 dark:bg-red-900 dark:text-red-200' },
-  MISLEADING: { label: 'Misleading', icon: AlertTriangle, className: 'bg-amber-100 text-amber-800 dark:bg-amber-900 dark:text-amber-200' },
-  UNVERIFIED: { label: 'Unverified', icon: CircleHelp, className: 'bg-slate-200 text-slate-800 dark:bg-slate-700 dark:text-slate-200' },
-}
 
 const stances = [
   { key: 'supports', title: 'Supporting evidence', border: 'border-emerald-500' },
@@ -26,23 +21,6 @@ const stances = [
 function formatDate(value) {
   if (!value) return 'Publication date unavailable'
   return `Published ${new Date(value).toLocaleDateString(undefined, { dateStyle: 'medium' })}`
-}
-
-function errorMessage(error) {
-  const detail = error.response?.data?.detail
-  if (typeof detail === 'string') return detail
-  if (Array.isArray(detail) && detail[0]?.msg) return detail[0].msg
-  if (error.code === 'ECONNABORTED') return 'The investigation took too long. Try a shorter text.'
-  return 'The investigation failed. Please try again.'
-}
-
-function VerdictPill({ verdict }) {
-  const { label, icon: Icon, className } = verdicts[verdict] || verdicts.UNVERIFIED
-  return (
-    <span className={clsx('inline-flex shrink-0 items-center gap-1.5 rounded-full px-3 py-1 text-xs font-bold', className)}>
-      <Icon className="h-3.5 w-3.5" aria-hidden="true" /> {label}
-    </span>
-  )
 }
 
 function SourceLink({ source }) {
@@ -160,7 +138,7 @@ export default function EvidenceExplorer() {
       const { data } = await evidenceService.investigate(text.trim())
       setResult(data)
     } catch (err) {
-      setError(errorMessage(err))
+      setError(errorMessage(err, 'The investigation failed. Please try again.'))
     } finally {
       setLoading(false)
     }

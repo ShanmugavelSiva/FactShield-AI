@@ -15,6 +15,7 @@ from typing import Callable, Iterable
 from app.evidence.assessment import MIN_QUOTE_WORDS, decide_verdict, is_about_the_future, is_forecast
 from app.evidence.claims import normalize_for_match
 from app.evidence.models import ExtractedClaim, Stance, Verdict
+from app.rag.chunker import chunk_article
 from app.rag.models import (
     Article, AssessmentStatus, Chunk, CitedEvidence, EvidenceKind, NumberedSentence, SourceReport,
 )
@@ -50,57 +51,71 @@ class GeminiError(Exception):
         self.status = status
 
 
-def number_sentences(
-    sources: list[SourceReport], articles: dict[str, Article], chunks: Iterable[Chunk], max_chars: int
-) -> dict[str, NumberedSentence]:
-    """Give every quotable sentence an id such as S2-5. The headline of source 2 is S2-0.
-
-    `chunks` must be ordered by relevance: when the text limit is reached, the rest is left out.
-    """
-    source_ids = {source.article_id: source.source_id for source in sources}
-    used = 0
-    numbered: dict[str, NumberedSentence] = {}
-    for source in sources:
-        title = articles[source.article_id].title
-        if title:
-            used += len(title)
-            key = f"{source.source_id}-0"
-            numbered[key] = NumberedSentence(
-                evidence_id=key, source_id=source.source_id, kind=EvidenceKind.HEADLINE, text=title
-            )
-    found: dict[str, dict[int, tuple[Chunk, int]]] = {}
-    seen: set[str] = set()
-    for chunk in chunks:
-        if chunk.article_id not in source_ids or chunk.chunk_id in seen:
-            continue
-        seen.add(chunk.chunk_id)
-        if used + len(chunk.chunk_text) > max_chars:
-            break
-        used += len(chunk.chunk_text)
+def article_sentences(source_id: str, article: Article) -> list[NumberedSentence]:
+    """Number every whole sentence of an article. The same text always gets the same numbers."""
+    text = article.article_text or ""
+    found: dict[int, tuple[int, str]] = {}
+    for chunk in chunk_article(article) if text else []:
         position = 0
         for sentence in chunk.sentences:
             offset = chunk.chunk_text.find(sentence, position)
             start = chunk.start + offset
             # The stored article is the reference. Anything that does not match it is not quotable.
-            text = articles[chunk.article_id].article_text or ""
             if offset < 0 or text[start:start + len(sentence)] != sentence:
                 continue
             position = offset + len(sentence)
-            found.setdefault(chunk.article_id, {}).setdefault(start, (chunk, start + len(sentence)))
-    for article_id, sentences in found.items():
-        text = articles[article_id].article_text
-        previous: tuple[int, int] | None = None
-        for number, start in enumerate(sorted(sentences), start=1):
-            chunk, end = sentences[start]
-            key = f"{source_ids[article_id]}-{number}"
-            adjacent = previous is not None and not text[previous[1]:start].strip()
-            numbered[key] = NumberedSentence(
-                evidence_id=key, source_id=source_ids[article_id], kind=EvidenceKind.ARTICLE_SENTENCE,
-                text=text[start:end], context_before=text[previous[0]:previous[1]] if adjacent else None,
-                chunk_id=chunk.chunk_id, start=start, end=end,
-            )
-            previous = (start, end)
+            found.setdefault(start, (start + len(sentence), chunk.chunk_id))
+    numbered = []
+    previous: tuple[int, int] | None = None
+    for number, start in enumerate(sorted(found), start=1):
+        end, chunk_id = found[start]
+        adjacent = previous is not None and not text[previous[1]:start].strip()
+        numbered.append(NumberedSentence(
+            evidence_id=f"{source_id}-{number}", source_id=source_id, kind=EvidenceKind.ARTICLE_SENTENCE,
+            text=text[start:end], context_before=text[previous[0]:previous[1]] if adjacent else None,
+            chunk_id=chunk_id, start=start, end=end,
+        ))
+        previous = (start, end)
     return numbered
+
+
+def headline_sentence(source_id: str, title: str) -> NumberedSentence:
+    return NumberedSentence(evidence_id=f"{source_id}-0", source_id=source_id, kind=EvidenceKind.HEADLINE, text=title)
+
+
+def number_sentences(
+    sources: list[SourceReport], articles: dict[str, Article], chunks: Iterable[Chunk], max_chars: int
+) -> dict[str, NumberedSentence]:
+    """Return the citable sentences: S2-5 is sentence 5 of source 2, and S2-0 is its headline.
+
+    `chunks` must be ordered by relevance: when the text limit is reached, the rest is left out.
+    """
+    source_ids = {source.article_id: source.source_id for source in sources}
+    used = sum(len(source.title or "") for source in sources)
+    passages: dict[str, dict[str, Chunk]] = {}
+    for chunk in chunks:
+        if chunk.article_id not in source_ids or chunk.chunk_id in passages.get(chunk.article_id, {}):
+            continue
+        if used + len(chunk.chunk_text) > max_chars:
+            break
+        used += len(chunk.chunk_text)
+        passages.setdefault(chunk.article_id, {})[chunk.chunk_id] = chunk
+    numbered: dict[str, NumberedSentence] = {}
+    for source in sources:
+        if source.title:
+            headline = headline_sentence(source.source_id, source.title)
+            numbered[headline.evidence_id] = headline
+        ranges = [(chunk.start, chunk.end) for chunk in passages.get(source.article_id, {}).values()]
+        for item in article_sentences(source.source_id, articles[source.article_id]) if ranges else []:
+            if any(start <= item.start and item.end <= end for start, end in ranges):
+                numbered[item.evidence_id] = item
+    return numbered
+
+
+def follows_previous(item: NumberedSentence, numbered: dict[str, NumberedSentence]) -> bool:
+    """True if the sentence directly before this one is in the list too."""
+    source, _, number = item.evidence_id.rpartition("-")
+    return item.context_before is not None and f"{source}-{int(number) - 1}" in numbered
 
 
 def request_assessments(
@@ -115,7 +130,7 @@ def request_assessments(
             "full_article": source.extraction_status.value == "FULL_ARTICLE",
             "sentences": [
                 {"id": item.evidence_id, "text": item.text}
-                | ({"follows_previous": item.context_before is not None} if item.start is not None else {})
+                | ({"follows_previous": follows_previous(item, numbered)} if item.start is not None else {})
                 for item in numbered.values() if item.source_id == source.source_id
             ],
         }

@@ -11,6 +11,10 @@ def rag_enabled() -> bool:
     return os.getenv("FACTSHIELD_RAG_ENABLED", "").strip().lower() in {"1", "true", "yes", "on"}
 
 
+def radar_enabled() -> bool:
+    return os.getenv("FACTSHIELD_RADAR_ENABLED", "").strip().lower() in {"1", "true", "yes", "on"}
+
+
 def data_dir() -> Path:
     """Where the evidence database lives. On hosts without a disk it is lost at every restart."""
     return Path(os.getenv("FACTSHIELD_RAG_DATA") or Path(__file__).resolve().parents[1] / "data" / "rag")
@@ -38,6 +42,30 @@ class InvestigationLimits:
     passages_per_claim: int = 6
     # Upper limit for the text sent to Gemini in one request.
     max_evidence_chars: int = 40_000
+
+
+@dataclass(frozen=True)
+class FollowUpLimits:
+    passages: int = 6
+    points: int = 5
+    # Earlier questions sent along, so that "and the other one?" can be understood.
+    history: int = 4
+    max_chars: int = 25_000
+
+
+@dataclass(frozen=True)
+class CompareLimits:
+    max_chars: int = 15_000
+    points: int = 12
+    entities: int = 15
+
+
+@dataclass(frozen=True)
+class CaseLimits:
+    keep_seconds: float = 90 * 86_400
+    max_per_owner: int = 200
+    max_questions: int = 50
+    share_seconds: float = 30 * 86_400
 
 
 @dataclass(frozen=True)

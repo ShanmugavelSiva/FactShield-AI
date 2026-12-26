@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from enum import Enum
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from app.evidence.models import EvidenceItem, SearchStatus, Verdict
 
@@ -162,7 +162,8 @@ class NumberedSentence(BaseModel):
     source_id: str
     kind: EvidenceKind
     text: str
-    # The sentence before it in the article, so that "he denied it" can be understood.
+    # The sentence before it in the article, so that "he denied it" can be understood. None if the
+    # text before it is missing.
     context_before: str | None = None
     # Position in the article text. Headlines have none.
     chunk_id: str | None = None
@@ -198,6 +199,8 @@ class SourceReport(BaseModel):
     date_from: str | None = None
     extraction_status: ExtractionStatus
     failure_reason: FailureReason | None = None
+    # Shows whether the stored article is still the text that was assessed.
+    content_hash: str | None = None
 
 
 class AssessmentStatus(str, Enum):
@@ -236,3 +239,219 @@ class InvestigationReport(BaseModel):
         "AI-assisted preliminary assessment. Quotes are copied from the sources by code, but choosing "
         "and interpreting them is automated. Open the sources to verify the context."
     )
+
+
+class InvestigationRequest(BaseModel):
+    """A claim or article text, or the address of an article. Exactly one of them."""
+
+    text: str | None = Field(default=None, max_length=8000)
+    url: str | None = Field(default=None, max_length=4000)
+
+    @model_validator(mode="after")
+    def exactly_one(self):
+        self.text = (self.text or "").strip() or None
+        self.url = (self.url or "").strip() or None
+        if (self.text is None) == (self.url is None):
+            raise ValueError("Send either a text or a URL.")
+        return self
+
+
+class Submission(BaseModel):
+    """What the user sent, unchanged. For a URL, what was read from it."""
+
+    kind: str
+    text: str | None = None
+    url: str | None = None
+    title: str | None = None
+    publisher: str | None = None
+    publication_date: str | None = None
+    # The article is longer than what was split into claims.
+    shortened: bool = False
+
+
+class MlSignal(BaseModel):
+    """The old classifier's view of the writing style. It never influences a verdict."""
+
+    prediction: str
+    confidence: float
+    explanation: str
+
+
+class TimelineKind(str, Enum):
+    PUBLISHED = "PUBLISHED"
+    # A complete date written in a quoted sentence.
+    MENTIONED = "MENTIONED"
+
+
+class TimelineEntry(BaseModel):
+    date: str
+    kind: TimelineKind
+    source_id: str
+    text: str
+    publisher: str | None = None
+    url: str
+
+
+class Timeline(BaseModel):
+    entries: list[TimelineEntry] = []
+    undated: list[str] = []
+
+
+class SavedInvestigation(BaseModel):
+    id: str
+    created_at: str
+    title: str
+    submission: Submission
+    report: InvestigationReport
+    timeline: Timeline
+    ml_signal: MlSignal | None = None
+    suggested_questions: list[str] = []
+
+
+class CaseSummary(BaseModel):
+    """One line in the history."""
+
+    id: str
+    kind: str
+    created_at: str
+    title: str
+    verdict: Verdict | None = None
+    claims: int = 0
+    sources: int = 0
+    shared: bool = False
+
+
+class ReferenceKind(str, Enum):
+    ARTICLE_SENTENCE = "ARTICLE_SENTENCE"
+    HEADLINE = "HEADLINE"
+    # Facts about a source: publisher, date and how much of it could be read.
+    SOURCE = "SOURCE"
+    # This investigation's own result for one claim.
+    ASSESSMENT = "ASSESSMENT"
+
+
+class Reference(BaseModel):
+    """What an answer refers to. The text is always inserted by code."""
+
+    ref_id: str
+    kind: ReferenceKind
+    text: str
+    stance: str | None = None
+    publisher: str | None = None
+    url: str | None = None
+    publication_date: str | None = None
+
+
+class AnswerPoint(BaseModel):
+    text: str
+    references: list[Reference]
+
+
+class AnswerStatus(str, Enum):
+    ANSWERED = "ANSWERED"
+    INSUFFICIENT_EVIDENCE = "INSUFFICIENT_EVIDENCE"
+
+
+class QuestionRequest(BaseModel):
+    question: str = Field(min_length=1, max_length=500)
+
+    @field_validator("question")
+    @classmethod
+    def not_blank(cls, value: str) -> str:
+        value = " ".join(value.split())
+        if not value:
+            raise ValueError("Please enter a question.")
+        return value
+
+
+class Exchange(BaseModel):
+    """One question and its answer."""
+
+    id: str
+    asked_at: str
+    question: str
+    status: AnswerStatus
+    points: list[AnswerPoint] = []
+    # Statements by the AI that failed the checks and were removed.
+    removed: int = 0
+    note: str | None = None
+
+
+class DifferenceKind(str, Enum):
+    COMMON = "COMMON"
+    CONTRADICTION = "CONTRADICTION"
+    DIFFERENT_TIME = "DIFFERENT_TIME"
+    DIFFERENT_EMPHASIS = "DIFFERENT_EMPHASIS"
+    ONLY_A = "ONLY_A"
+    ONLY_B = "ONLY_B"
+
+
+class ComparisonRequest(BaseModel):
+    url_a: str = Field(min_length=1, max_length=4000)
+    url_b: str = Field(min_length=1, max_length=4000)
+
+
+class ComparisonPoint(BaseModel):
+    kind: DifferenceKind
+    summary: str
+    a: list[Reference] = []
+    b: list[Reference] = []
+
+
+class NamedEntity(BaseModel):
+    name: str
+    kind: str
+    in_a: bool
+    in_b: bool
+
+
+class ComparisonStatus(str, Enum):
+    COMPARED = "COMPARED"
+    # At least one article could not be read, so its content was not compared.
+    ARTICLE_UNAVAILABLE = "ARTICLE_UNAVAILABLE"
+    SAME_TEXT = "SAME_TEXT"
+    GEMINI_RATE_LIMITED = "GEMINI_RATE_LIMITED"
+    GEMINI_UNAVAILABLE = "GEMINI_UNAVAILABLE"
+    GEMINI_FAILED = "GEMINI_FAILED"
+    INVALID_ANSWER = "INVALID_ANSWER"
+
+
+class Comparison(BaseModel):
+    id: str
+    created_at: str
+    title: str
+    status: ComparisonStatus
+    explanation: str
+    same_event: bool | None = None
+    a: SourceReport
+    b: SourceReport
+    points: list[ComparisonPoint] = []
+    entities: list[NamedEntity] = []
+    limitations: list[str] = []
+
+
+class RadarItem(BaseModel):
+    title: str
+    publisher: str | None = None
+    url: str
+    publication_date: str | None = None
+
+
+class Radar(BaseModel):
+    items: list[RadarItem]
+    fetched_at: str
+
+
+class ShareLink(BaseModel):
+    token: str
+    expires_at: str
+
+
+class SharedReport(BaseModel):
+    """The public view: no conversation, and nothing about the workspace."""
+
+    created_at: str
+    title: str
+    submission: Submission
+    report: InvestigationReport
+    timeline: Timeline

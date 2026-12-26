@@ -25,6 +25,7 @@ if str(BACKEND_DIR) not in sys.path:
 from app.evidence.models import SearchStatus, Stance, Verdict
 from app.rag import router as rag_router
 from app.rag.assessment import GeminiError
+from app.rag.cases import CaseStore
 from app.rag.config import InvestigationLimits
 from app.rag.ingest import ArticleIngestor, IngestBusy, _article_id
 from app.rag.models import Article, AssessmentStatus, EvidenceKind, ExtractionStatus, FailureReason
@@ -198,7 +199,7 @@ class MissingEvidenceTests(unittest.TestCase):
 
     def test_sources_without_any_text(self):
         report = run(FakeGemini("SUPPORTED"), search=found(hit("closed", title="")))
-        self.assertEqual(report.claims[0].explanation, "News results were found, but none could be read.")
+        self.assertEqual(report.claims[0].explanation, "News results were found, but none could be used: they could not be read or were copies of the submitted article.")
 
     def test_time_limit_and_busy_ingestor_fall_back_to_headlines(self):
         ticks = iter([0, 100, 100])
@@ -286,6 +287,11 @@ class CitationTests(unittest.TestCase):
         article_sentences = [item for item in sentences.values() if "follows_previous" in item]
         self.assertGreater(sum(not item["follows_previous"] for item in article_sentences), 1)
 
+    def test_an_article_in_another_language_is_not_ignored(self):
+        tamil = "இந்தியா அகமதாபாத்தில் நடந்த உலகக் கோப்பையை வென்றது."
+        claim = run(FakeGemini("SUPPORTED", [(tamil, "supports")]), {"one": tamil}).claims[0]
+        self.assertEqual([item.quote for item in claim.evidence], [tamil])
+
     def test_text_limit(self):
         gemini = FakeGemini()
         run(gemini, {"one": WON}, limits=InvestigationLimits(max_evidence_chars=30))
@@ -328,11 +334,12 @@ class ProviderErrorTests(unittest.TestCase):
         store = EvidenceStore()
         app.dependency_overrides[rag_router.get_ingestor] = lambda: FakeIngestor(pages)
         app.dependency_overrides[rag_router.get_retriever] = lambda: HybridRetriever(store)
+        app.dependency_overrides[rag_router.get_cases] = CaseStore
         providers = {"search_news": lambda query, limit: found(hit("one")), "generate_json": gemini}
         patcher = patch.dict(rag_router._providers, providers)
         patcher.start()
         self.addCleanup(patcher.stop)
-        return TestClient(app)
+        return TestClient(app, headers={"X-Workspace-Key": "k" * 32})
 
     @staticmethod
     def gemini_error(code):
@@ -346,8 +353,8 @@ class ProviderErrorTests(unittest.TestCase):
             client = self.client(FakeGemini(error=self.gemini_error(code)), {"https://one.example/a": WON})
             reply = client.post("/evidence/v2/investigate", json={"text": CLAIM})
             self.assertEqual(reply.status_code, 200)
-            self.assertEqual(reply.json()["claims"][0]["assessment_status"], status)
-            self.assertIsNone(reply.json()["verdict"])
+            self.assertEqual(reply.json()["report"]["claims"][0]["assessment_status"], status)
+            self.assertIsNone(reply.json()["report"]["verdict"])
 
     def test_failed_claim_extraction_is_an_error_not_a_verdict(self):
         for code, status, words in ((429, 503, "limit was reached"), (503, 503, "temporarily unavailable"),
@@ -400,8 +407,8 @@ main.genai.Client = Client
 router._providers["search_news"] = lambda query, limit: {"sources": [{"url": "http://127.0.0.1/a",
     "title": "India won the cup final on Sunday", "source": "Example", "published_at": None}],
     "queries_tried": ["q"], "feed_available": True, "feed_errors": []}
-reply = TestClient(main.app).post("/evidence/v2/investigate", json={"text": "India won the cup."})
-print(json.dumps({"status": reply.status_code, "verdict": reply.json().get("verdict"), "calls": len(prompts),
+reply = TestClient(main.app, headers={"X-Workspace-Key": "k" * 32}).post("/evidence/v2/investigate", json={"text": "India won the cup."})
+print(json.dumps({"status": reply.status_code, "verdict": reply.json().get("report", {}).get("verdict"), "calls": len(prompts),
     "wired": router._providers["generate_json"] is main.generate_evidence_json}))
 """
 

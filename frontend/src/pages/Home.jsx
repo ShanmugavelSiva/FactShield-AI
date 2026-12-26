@@ -1,109 +1,103 @@
-import { Link } from 'react-router-dom'
-import { motion } from 'framer-motion'
-import { Shield, Search, CheckCircle, BarChart3, Sparkles, ArrowRight, Zap, Lock, Brain } from 'lucide-react'
+import { useEffect, useState } from 'react'
+import { Link, useNavigate } from 'react-router-dom'
+import { ArrowRight, CalendarClock, GitCompare, MessageCircleQuestion, Quote, Scale, Search, Share2 } from 'lucide-react'
+import EvidenceQuote, { PublisherLink } from '../components/investigation/Evidence'
+import { formatDate } from '../components/investigation/format'
+import VerdictPill from '../components/common/VerdictPill'
+import { useFeatures } from '../context/FeaturesContext'
+import { featureService } from '../services'
 
 const features = [
-  { icon: Brain, title: 'AI-Powered Detection', desc: 'TF-IDF + Logistic Regression model trained on 40K+ news articles.' },
-  { icon: Sparkles, title: 'Explainable AI', desc: 'See top keywords and reasons behind every prediction.' },
-  { icon: CheckCircle, title: 'Fact Verification', desc: 'Verify claims against trusted knowledge sources.' },
-  { icon: BarChart3, title: 'Analytics Dashboard', desc: 'Track fake vs real news trends with interactive charts.' },
-  { icon: Search, title: 'URL Analysis', desc: 'Paste any article URL and get instant analysis.' },
-  { icon: Lock, title: 'Secure & Private', desc: 'JWT authentication with encrypted password storage.' },
+  { icon: Quote, title: 'The exact words', text: 'Every quote is copied from the publisher and links to the original article.' },
+  { icon: Scale, title: 'Both sides', text: 'Supporting and contradicting evidence stay separate. If sources conflict, you see it.' },
+  { icon: MessageCircleQuestion, title: 'Ask follow-up questions', text: 'Answers use only the evidence that was found, and say so when it is not enough.' },
+  { icon: GitCompare, title: 'Compare two reports', text: 'Find shared facts, contradictions and context that one article leaves out.' },
+  { icon: CalendarClock, title: 'Follow the dates', text: 'A timeline puts reports in order. Unknown dates stay unknown.' },
+  { icon: Share2, title: 'Take it with you', text: 'Save a report as a PDF, or share it by link when you choose to.' },
 ]
+const steps = ['We split your text into separate claims.', 'We find news reports and read the articles that allow it.', 'You get a verdict for each claim, with the sentences behind it.']
+// Copied from the article itself. Check the page again before changing a word.
+const example = {
+  quote: '5G technology does not cause or spread coronavirus', stance: 'contradicts', publisher: 'UNICEF Montenegro',
+  publication_date: '2021-07-12', url: 'https://www.unicef.org/montenegro/en/stories/5g-technology-does-not-cause-or-spread-coronavirus',
+}
 
-const stats = [
-  { value: '94%+', label: 'Model Accuracy' },
-  { value: '40K+', label: 'Training Articles' },
-  { value: '<2s', label: 'Analysis Time' },
-  { value: '100%', label: 'Open Source' },
-]
+function Radar() {
+  const [items, setItems] = useState([])
+  useEffect(() => {
+    let active = true
+    featureService.radar().then(({ data }) => active && setItems(data.items)).catch(() => {})
+    return () => { active = false }
+  }, [])
+  if (items.length === 0) return null
+  return (
+    <section className="mx-auto max-w-6xl px-4 pb-16 sm:px-6 lg:px-8">
+      <h2 className="text-2xl font-bold">Latest fact-checks in the news</h2>
+      <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">Headlines from Google News. They are not ranked by popularity and not checked by us.</p>
+      <ul className="mt-5 grid gap-3 sm:grid-cols-2">
+        {items.map((item) => (
+          <li key={item.url} className="card p-4 text-sm">
+            <PublisherLink url={item.url}>{item.title}</PublisherLink>
+            <p className="mt-1 text-xs text-slate-600 dark:text-slate-400">{item.publisher} · {formatDate(item.publication_date)}</p>
+            <Link to="/investigate" state={{ text: item.title }} className="mt-2 inline-block text-xs font-semibold underline">Investigate this headline</Link>
+          </li>
+        ))}
+      </ul>
+    </section>
+  )
+}
 
 export default function Home() {
+  const [text, setText] = useState('')
+  const navigate = useNavigate()
+  const available = useFeatures()
+  const target = available && !available.investigations ? '/evidence' : '/investigate'
+
   return (
-    <div className="overflow-hidden">
-      {/* Hero */}
-      <section className="relative px-4 py-20 sm:px-6 lg:px-8 lg:py-32">
-        <div className="absolute inset-0 -z-10 bg-gradient-to-b from-brand-50/50 to-transparent dark:from-brand-950/30" />
-        <div className="mx-auto max-w-7xl text-center">
-          <motion.div initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.6 }}>
-            <span className="inline-flex items-center gap-2 rounded-full bg-brand-100 px-4 py-1.5 text-sm font-medium text-brand-700 dark:bg-brand-900/50 dark:text-brand-300">
-              <Zap className="h-4 w-4" /> AI-Powered Misinformation Defense
-            </span>
-            <h1 className="mt-6 text-4xl font-extrabold tracking-tight sm:text-6xl lg:text-7xl">
-              Detect Fake News with{' '}
-              <span className="gradient-text">FactShield AI</span>
-            </h1>
-            <p className="mx-auto mt-6 max-w-2xl text-lg text-slate-600 dark:text-slate-400">
-              Paste any news article, analyze URLs, verify facts, and get explainable AI predictions
-              with confidence scores — all in one professional platform.
-            </p>
-            <div className="mt-10 flex flex-col items-center justify-center gap-4 sm:flex-row">
-              <Link to="/register" className="btn-primary px-8 py-3 text-base">
-                Start Free Analysis <ArrowRight className="h-5 w-5" />
-              </Link>
-              <Link to="/analyze" className="btn-secondary px-8 py-3 text-base">
-                Try Demo
-              </Link>
-            </div>
-          </motion.div>
-
-          <motion.div
-            initial={{ opacity: 0, y: 40 }}
-            animate={{ opacity: 1, y: 0 }}
-            transition={{ duration: 0.8, delay: 0.2 }}
-            className="mx-auto mt-16 grid max-w-3xl grid-cols-2 gap-6 sm:grid-cols-4"
-          >
-            {stats.map((stat) => (
-              <div key={stat.label} className="card text-center">
-                <p className="text-2xl font-bold text-brand-600 dark:text-brand-400">{stat.value}</p>
-                <p className="mt-1 text-sm text-slate-500">{stat.label}</p>
-              </div>
-            ))}
-          </motion.div>
+    <>
+      <section className="mx-auto grid max-w-6xl items-center gap-12 px-4 py-14 sm:px-6 lg:grid-cols-2 lg:px-8 lg:py-20">
+        <div>
+          <h1 className="text-4xl font-extrabold tracking-tight sm:text-5xl">Don’t just ask if it’s fake. <span className="gradient-text">See the evidence.</span></h1>
+          <p className="mt-5 max-w-xl text-lg text-slate-700 dark:text-slate-300">FactShield AI investigates news stories in English and Tamil. It shows what publishers actually wrote about each claim, for and against.</p>
+          <form className="mt-8" onSubmit={(event) => { event.preventDefault(); const value = text.trim(); navigate(target, { state: /^https?:\/\/\S+$/i.test(value) && target === '/investigate' ? { url: value } : { text: value } }) }}>
+            <label htmlFor="home-story" className="mb-2 block text-sm font-medium">Paste a claim, an article or a link</label>
+            <textarea id="home-story" rows={3} maxLength={8000} className="input-field resize-none text-base" value={text} onChange={(event) => setText(event.target.value)} />
+            <button type="submit" className="btn-primary mt-3 w-full px-7 py-3 text-base sm:w-auto"><Search className="h-5 w-5" aria-hidden="true" /> Start investigating</button>
+          </form>
+          <p className="mt-3 text-sm text-slate-600 dark:text-slate-400">No account needed.</p>
         </div>
-      </section>
-
-      {/* Features */}
-      <section className="bg-white px-4 py-20 dark:bg-slate-900 sm:px-6 lg:px-8">
-        <div className="mx-auto max-w-7xl">
-          <div className="text-center">
-            <h2 className="text-3xl font-bold sm:text-4xl">Everything You Need</h2>
-            <p className="mt-4 text-slate-600 dark:text-slate-400">
-              A complete platform for news analysis, fact-checking, and misinformation defense.
-            </p>
+        <figure className="card p-6 sm:p-8">
+          <figcaption className="text-sm text-slate-600 dark:text-slate-400">Example of a claim and its evidence</figcaption>
+          <div className="mt-3 flex flex-wrap items-start justify-between gap-3">
+            <p className="text-lg font-semibold">5G mobile networks spread COVID-19.</p><VerdictPill verdict="REFUTED" />
           </div>
-          <div className="mt-16 grid gap-8 sm:grid-cols-2 lg:grid-cols-3">
-            {features.map((feature, i) => (
-              <motion.div
-                key={feature.title}
-                initial={{ opacity: 0, y: 20 }}
-                whileInView={{ opacity: 1, y: 0 }}
-                viewport={{ once: true }}
-                transition={{ delay: i * 0.1 }}
-                className="card group hover:border-brand-200 dark:hover:border-brand-800"
-              >
-                <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-brand-50 text-brand-600 transition-colors group-hover:bg-brand-600 group-hover:text-white dark:bg-brand-950 dark:text-brand-400">
-                  <feature.icon className="h-6 w-6" />
-                </div>
-                <h3 className="mt-4 text-lg font-semibold">{feature.title}</h3>
-                <p className="mt-2 text-sm text-slate-500 dark:text-slate-400">{feature.desc}</p>
-              </motion.div>
-            ))}
-          </div>
+          <div className="mt-5"><EvidenceQuote item={example} showStance /></div>
+        </figure>
+      </section>
+
+      <section className="border-y border-slate-200 bg-white py-14 dark:border-slate-800 dark:bg-slate-900">
+        <div className="mx-auto max-w-6xl px-4 sm:px-6 lg:px-8">
+          <h2 className="text-2xl font-bold">How an investigation works</h2>
+          <ol className="mt-6 grid gap-6 sm:grid-cols-3">
+            {steps.map((step, index) => <li key={step} className="flex gap-3"><span aria-hidden="true" className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-brand-600 text-sm font-bold text-white">{index + 1}</span><p className="pt-1">{step}</p></li>)}
+          </ol>
         </div>
       </section>
 
-      {/* CTA */}
-      <section className="px-4 py-20 sm:px-6 lg:px-8">
-        <div className="mx-auto max-w-4xl rounded-3xl bg-gradient-to-r from-brand-600 to-violet-600 p-12 text-center text-white">
-          <Shield className="mx-auto h-12 w-12" />
-          <h2 className="mt-6 text-3xl font-bold">Ready to Fight Misinformation?</h2>
-          <p className="mt-4 text-brand-100">Join FactShield AI and analyze news with confidence.</p>
-          <Link to="/register" className="mt-8 inline-flex items-center gap-2 rounded-xl bg-white px-8 py-3 font-semibold text-brand-600 transition hover:bg-brand-50">
-            Create Free Account <ArrowRight className="h-5 w-5" />
-          </Link>
+      <section className="mx-auto max-w-6xl px-4 py-16 sm:px-6 lg:px-8">
+        <h2 className="text-2xl font-bold">What you can do with the evidence</h2>
+        <ul className="mt-8 grid gap-x-10 gap-y-8 sm:grid-cols-2 lg:grid-cols-3">
+          {features.map(({ icon: Icon, title, text: description }) => (
+            <li key={title}><Icon className="h-6 w-6 text-brand-600 dark:text-brand-400" aria-hidden="true" /><h3 className="mt-3 font-semibold">{title}</h3><p className="mt-1 text-sm leading-6 text-slate-700 dark:text-slate-300">{description}</p></li>
+          ))}
+        </ul>
+        <div className="mt-12 rounded-2xl bg-slate-100 p-6 dark:bg-slate-900">
+          <h2 className="font-semibold">What it cannot do</h2>
+          <p className="mt-1 max-w-3xl text-sm leading-6 text-slate-700 dark:text-slate-300">AI chooses and interprets the evidence, so it can be wrong. Some publishers cannot be read, and new events may have no reports yet. “Unverified” means the evidence is not enough, not that a claim is false. Open the sources before you rely on a result.</p>
+          <Link to={target} className="mt-4 inline-flex items-center gap-1 font-semibold text-brand-700 dark:text-brand-300">Investigate a story <ArrowRight className="h-4 w-4" aria-hidden="true" /></Link>
         </div>
       </section>
-    </div>
+      {available?.radar && <Radar />}
+    </>
   )
 }

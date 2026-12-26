@@ -33,3 +33,8 @@
     @apply bg-gradient-to-r from-brand-600 to-violet-600 bg-clip-text text-transparent;
   }
 }
+
+@media print {
+  body { @apply bg-white text-black; }
+  .card { @apply border-slate-300 shadow-none; }
+}

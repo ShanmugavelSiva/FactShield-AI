@@ -9,16 +9,18 @@ from itertools import zip_longest
 from typing import Callable
 
 from app.evidence.assessment import overall_verdict
-from app.evidence.claims import extract_claims
+from app.evidence.claims import extract_claims, normalize_for_match, split_sentences
 from app.evidence.models import ExtractedClaim, SearchStatus, Verdict
 from app.evidence.service import SEARCH_WORKERS, _search_status, _unretrieved_explanation, parse_published_at
 from app.rag.assessment import GeminiError, judge, number_sentences, request_assessments
+from app.rag.chunker import chunk_article
 from app.rag.config import InvestigationLimits
 from app.rag.ingest import ArticleIngestor, IngestBusy
 from app.rag.models import (
     Article, AssessmentStatus, ClaimReport, ComponentStatus, ExtractionStatus, FailureReason,
     InvestigationReport, SourceReport,
 )
+from app.rag.ranking import select_passages
 from app.rag.retriever import HybridRetriever
 
 
@@ -31,15 +33,18 @@ class Investigator:
         self._search_news, self._generate, self._ingestor = search_news, generate_json, ingestor
         self._retriever, self._limits, self._clock = retriever, limits, clock
 
-    def investigate(self, text: str) -> InvestigationReport:
-        """Raises GeminiError only if the claims cannot be extracted."""
+    def investigate(self, text: str, own_article: Article | None = None) -> InvestigationReport:
+        """Raises GeminiError only if the claims cannot be extracted.
+
+        `own_article` is the article the text came from. It cannot confirm itself.
+        """
         extracted = extract_claims(text, self._generate)
         claims = {f"C{number}": claim for number, claim in enumerate(extracted, start=1)}
         with ThreadPoolExecutor(max_workers=SEARCH_WORKERS) as pool:
             found = dict(zip(claims, pool.map(
                 lambda claim: self._search_news(claim.text, self._limits.results_per_claim), claims.values()
             )))
-        sources, articles = self._read_articles(list(found.values()))
+        sources, articles = self._read_articles(list(found.values()), text, own_article)
         readable = [item.article_id for item in articles.values() if item.extraction_status is ExtractionStatus.FULL_ARTICLE]
         semantic: ComponentStatus | None = None
         rankings = []
@@ -47,12 +52,16 @@ class Investigator:
             semantic = ComponentStatus.OK
             self._retriever.index_all([articles[article_id] for article_id in readable])
             for claim in claims.values():
-                result = self._retriever.search(claim.text, self._limits.passages_per_claim, readable)
-                rankings.append([item.chunk for item in result.results])
+                result = self._retriever.search(claim.text, self._limits.passages_per_claim * 2, readable)
+                rankings.append([item.chunk for item in select_passages(result.results, self._limits.passages_per_claim)])
                 if result.semantic_search is not ComponentStatus.OK:
                     semantic = result.semantic_search
         # Take passages in turn, so that every claim gets its best ones before the text limit.
         chunks = [chunk for row in zip_longest(*rankings) for chunk in row if chunk]
+        # Keyword search cannot match a claim with an article in another language. The news search
+        # did find that article for the claim, so at least its opening passage is assessed.
+        found_in = {chunk.article_id for chunk in chunks}
+        chunks += [chunk for article_id in readable if article_id not in found_in for chunk in chunk_article(articles[article_id])[:1]]
         numbered = number_sentences(sources, articles, chunks, self._limits.max_evidence_chars)
 
         failure: AssessmentStatus | None = None
@@ -78,7 +87,9 @@ class Investigator:
             checked_at=datetime.now(timezone.utc).isoformat(),
         )
 
-    def _read_articles(self, results: list[dict]) -> tuple[list[SourceReport], dict[str, Article]]:
+    def _read_articles(
+        self, results: list[dict], text: str, own_article: Article | None
+    ) -> tuple[list[SourceReport], dict[str, Article]]:
         """Read the found articles, taking results from each claim in turn."""
         items: dict[str, dict] = {}
         for row in zip_longest(*(result["sources"] for result in results)):
@@ -102,6 +113,8 @@ class Investigator:
         articles: dict[str, Article] = {}
         hashes: set[str] = set()
         for item, article in zip(chosen, read_articles):
+            if _is_own_article(article, own_article) or _is_same_text(text, article.article_text):
+                continue
             # A second link to the same page, or a copy of the same text, is not another source.
             if article.article_id in articles or (article.content_hash and article.content_hash in hashes):
                 continue
@@ -114,6 +127,7 @@ class Investigator:
                 publication_date=article.publication_date or feed_date,
                 date_from="page" if article.publication_date else "feed" if feed_date else None,
                 extraction_status=article.extraction_status, failure_reason=article.failure_reason,
+                content_hash=article.content_hash,
             ))
         return sources, articles
 
@@ -126,7 +140,7 @@ class Investigator:
         if not numbered:
             report.verdict = Verdict.UNVERIFIED
             report.explanation = (
-                "News results were found, but none could be read." if report.search_status is SearchStatus.RESULTS_FOUND
+                "News results were found, but none could be used: they could not be read or were copies of the submitted article." if report.search_status is SearchStatus.RESULTS_FOUND
                 else _unretrieved_explanation(report.search_status)
             )
             return report
@@ -143,6 +157,24 @@ class Investigator:
         if not report.evidence and report.search_status is not SearchStatus.RESULTS_FOUND:
             report.explanation = _unretrieved_explanation(report.search_status)
         return report
+
+
+def _is_own_article(article: Article, own: Article | None) -> bool:
+    if own is None:
+        return False
+    # The same story, found through a link that could not be opened, has only its headline.
+    same_headline = article.article_text is None and normalize_for_match(article.title) == normalize_for_match(own.title)
+    return article.article_id == own.article_id or bool(article.title) and same_headline
+
+
+def _is_same_text(submission: str, article_text: str | None) -> bool:
+    """True if a submitted article is this article or a copy of it, which proves nothing about it."""
+    sentences = [normalize_for_match(item) for item in split_sentences(submission)]
+    sentences = [item for item in sentences if len(item.split()) >= 6]
+    if len(sentences) < 3 or not article_text:
+        return False
+    flat = normalize_for_match(article_text)
+    return sum(item in flat for item in sentences) >= 0.6 * len(sentences)
 
 
 def _overall(reports: list[ClaimReport]) -> tuple[Verdict | None, str]:

@@ -1,76 +1,23 @@
-import { createContext, useContext, useEffect, useState, useCallback } from 'react'
-import { authService } from '../services'
+import { createContext, useCallback, useContext, useState } from 'react'
+import {
+  getAdminKey, getDisplayName, getWorkspaceKey, saveAdminKey, saveDisplayName, setWorkspaceKey,
+} from '../services/workspace'
 
+// There are no accounts. Every browser has a private workspace, opened by a random key.
 const AuthContext = createContext(null)
 
 export function AuthProvider({ children }) {
+  const [name, setName] = useState(getDisplayName)
+  const [workspaceKey, setKey] = useState(getWorkspaceKey)
+  const [isAdmin, setIsAdmin] = useState(() => !!getAdminKey())
 
-  // TEMP USER FOR TESTING
-  const [user, setUser] = useState({
-    id: 1,
-    full_name: 'Sam',
-    username: 'sam',
-    email: 'sam@gmail.com',
-    role: 'admin'
-  })
-
-  const [loading, setLoading] = useState(false)
-
-  const loadUser = useCallback(async () => {
-    return
-  }, [])
-
-  useEffect(() => {
-    loadUser()
-  }, [loadUser])
-
-  const login = async (email, password) => {
-    const fakeUser = {
-      id: 1,
-      full_name: 'Sam',
-      username: 'sam',
-      email: email,
-      role: 'admin'
-    }
-
-    setUser(fakeUser)
-    return { user: fakeUser }
-  }
-
-  const register = async (formData) => {
-    const fakeUser = {
-      id: 1,
-      full_name: formData.full_name || 'Sam',
-      username: formData.username || 'sam',
-      email: formData.email,
-      role: 'admin'
-    }
-
-    setUser(fakeUser)
-    return { user: fakeUser }
-  }
-
-  const logout = () => {
-    setUser(null)
-  }
-
-  const updateUser = (updated) => {
-    setUser(updated)
-  }
+  const rename = useCallback((value) => { saveDisplayName(value); setName(value) }, [])
+  // Without an argument this starts a new, empty workspace.
+  const openWorkspace = useCallback((key) => setKey(setWorkspaceKey(key)), [])
+  const setAdminKey = useCallback((key) => { saveAdminKey(key); setIsAdmin(!!key) }, [])
 
   return (
-    <AuthContext.Provider
-      value={{
-        user,
-        loading,
-        login,
-        register,
-        logout,
-        updateUser,
-        isAuthenticated: !!user,
-        isAdmin: user?.role === 'admin'
-      }}
-    >
+    <AuthContext.Provider value={{ name, rename, workspaceKey, openWorkspace, isAdmin, setAdminKey }}>
       {children}
     </AuthContext.Provider>
   )
