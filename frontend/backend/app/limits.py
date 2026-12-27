@@ -1,19 +1,25 @@
 """Request limits: body size, and how often a client may use the expensive endpoints.
 
-Counts are kept in memory, so they apply per server process and restart with it.
+Counts are kept in memory, so they apply per server process and restart with it. The server must therefore
+run as one process, which refuse_several_processes() checks.
 """
 
 from __future__ import annotations
 
 import math
 import os
+import re
+import sys
 import threading
 import time
 from collections import deque
-from typing import Callable
+from ipaddress import ip_address
+from typing import Callable, Mapping, Sequence
 
 from fastapi import HTTPException, Request
 from starlette.responses import JSONResponse
+
+from app.proxy import CLIENT_HEADER, proxy_secret
 
 MAX_BODY_BYTES = 1_000_000
 MAX_CLIENTS = 10_000
@@ -49,7 +55,13 @@ limiter = RateLimiter()
 
 def client_address(request: Request) -> str:
     """The client's address. X-Forwarded-For is used only for the proxies the operator declares,
-    because everything before them can be written by the client."""
+    because everything before them can be written by the client. Behind the website's own proxy
+    app/proxy.py has already checked the secret, so its header can be believed."""
+    if proxy_secret():
+        try:
+            return str(ip_address(request.headers.get(CLIENT_HEADER, "").strip()))
+        except ValueError:
+            return "unknown"
     try:
         hops = int(os.getenv("FACTSHIELD_PROXY_HOPS", "0"))
     except ValueError:
@@ -73,6 +85,27 @@ def limit(name: str, per_client: int, everyone: int, seconds: float = 3600):
             )
 
     return check
+
+
+def requested_processes(arguments: Sequence[str], environment: Mapping[str, str]) -> int:
+    """How many worker processes uvicorn or gunicorn was asked to start. An option wins over the variable."""
+    for number, argument in enumerate(arguments):
+        found = re.fullmatch(r"(?:--workers|-w)=?(\d*)", argument)
+        if found:
+            value = found[1] or "".join(arguments[number + 1:number + 2])
+            return int(value) if value.isdigit() else 1
+    value = environment.get("WEB_CONCURRENCY", "").strip()
+    return int(value) if value.isdigit() else 1
+
+
+def refuse_several_processes(strict: bool) -> None:
+    """Request limits, publisher pauses and the older history live in the memory of one process."""
+    count = requested_processes(sys.argv, os.environ)
+    if count > 1:
+        message = f"FactShield supports one server process, but {count} were requested. Start it with --workers 1."
+        if strict:
+            raise RuntimeError(message)
+        print(f"WARNING: {message}")
 
 
 class BodyLimit:

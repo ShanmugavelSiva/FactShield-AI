@@ -55,6 +55,12 @@ function ClaimCard({ claim, sourcesById }) {
           <p className="mt-2 text-sm font-medium text-amber-700 dark:text-amber-300">Sources conflict on this claim.</p>
         )}
 
+        {claim.limitations?.length > 0 && (
+          <ul className="mt-3 list-disc space-y-1 pl-5 text-sm text-slate-600 dark:text-slate-400">
+            {claim.limitations.map((text) => <li key={text}>{text}</li>)}
+          </ul>
+        )}
+
         {stances.map(({ key, title, border }) => {
           const items = claim.evidence.filter((item) => item.stance === key)
           if (items.length === 0) return null

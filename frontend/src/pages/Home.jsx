@@ -3,6 +3,7 @@ import { Link, useNavigate } from 'react-router-dom'
 import { ArrowRight, CalendarClock, GitCompare, MessageCircleQuestion, Quote, Scale, Search, Share2 } from 'lucide-react'
 import EvidenceQuote, { PublisherLink } from '../components/investigation/Evidence'
 import { formatDate } from '../components/investigation/format'
+import Challenge from '../components/common/Challenge'
 import VerdictPill from '../components/common/VerdictPill'
 import { useFeatures } from '../context/FeaturesContext'
 import { featureService } from '../services'
@@ -64,7 +65,7 @@ export default function Home() {
             <textarea id="home-story" rows={3} maxLength={8000} className="input-field resize-none text-base" value={text} onChange={(event) => setText(event.target.value)} />
             <button type="submit" className="btn-primary mt-3 w-full px-7 py-3 text-base sm:w-auto"><Search className="h-5 w-5" aria-hidden="true" /> Start investigating</button>
           </form>
-          <p className="mt-3 text-sm text-slate-600 dark:text-slate-400">No account needed.</p>
+          <p className="mt-3 text-sm text-slate-600 dark:text-slate-400">No account needed.{available?.accounts && <> <Link to="/register" className="font-medium underline">Create one</Link> to open your work in any browser.</>}</p>
         </div>
         <figure className="card p-6 sm:p-8">
           <figcaption className="text-sm text-slate-600 dark:text-slate-400">Example of a claim and its evidence</figcaption>
@@ -97,6 +98,7 @@ export default function Home() {
           <Link to={target} className="mt-4 inline-flex items-center gap-1 font-semibold text-brand-700 dark:text-brand-300">Investigate a story <ArrowRight className="h-4 w-4" aria-hidden="true" /></Link>
         </div>
       </section>
+      <Challenge target={target} />
       {available?.radar && <Radar />}
     </>
   )

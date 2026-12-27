@@ -19,6 +19,7 @@ export default function Footer() {
             <h4 className="font-semibold">Platform</h4>
             <ul className="mt-4 space-y-2 text-sm text-slate-500 dark:text-slate-400">
               <li><Link to="/investigate" className="hover:text-brand-600">Investigate</Link></li>
+              <li><Link to="/verify" className="hover:text-brand-600">Quick check</Link></li>
               <li><Link to="/compare" className="hover:text-brand-600">Compare articles</Link></li>
               <li><Link to="/analyze" className="hover:text-brand-600">Style check</Link></li>
               <li><Link to="/summarize" className="hover:text-brand-600">Summarizer</Link></li>

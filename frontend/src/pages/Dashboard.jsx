@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { Link } from 'react-router-dom'
 import { motion } from 'framer-motion'
 import {
   BarChart3,
@@ -24,12 +25,62 @@ import {
 
 import { StatCard } from '../components/common/Card'
 import { DashboardSkeleton } from '../components/common/Skeleton'
-import { dashboardService } from '../services'
+import VerdictPill from '../components/common/VerdictPill'
+import { useFeatures } from '../context/FeaturesContext'
+import { dashboardService, investigationService } from '../services'
 import toast from 'react-hot-toast'
 
 const COLORS = ['#ef4444', '#10b981']
 
+const verdictOrder = ['SUPPORTED', 'REFUTED', 'MISLEADING', 'UNVERIFIED', null]
+
+/** Results of the evidence investigations. They are separate from the writing-style numbers. */
+function InvestigationSummary() {
+  const [items, setItems] = useState(null)
+  const [failed, setFailed] = useState(false)
+
+  useEffect(() => {
+    let active = true
+    investigationService.list().then(({ data }) => active && setItems(data)).catch(() => active && setFailed(true))
+    return () => { active = false }
+  }, [])
+
+  const done = (items || []).filter((item) => item.kind === 'investigation')
+  return (
+    <section className="card" aria-label="Investigations">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h2 className="text-lg font-semibold">Investigations</h2>
+        <Link to="/investigations" className="text-sm font-medium text-brand-700 underline dark:text-brand-300">See all</Link>
+      </div>
+      {failed && <p role="alert" className="mt-3 text-sm">Your investigations could not be loaded.</p>}
+      {items && done.length === 0 && <p className="mt-3 text-sm text-slate-600 dark:text-slate-400">No investigations yet. <Link to="/investigate" className="font-medium underline">Start one</Link>.</p>}
+      {done.length > 0 && (
+        <ul className="mt-4 flex flex-wrap gap-x-6 gap-y-3">
+          {verdictOrder.map((verdict) => {
+            const number = done.filter((item) => item.verdict === verdict).length
+            return number > 0 && <li key={String(verdict)} className="flex items-center gap-2 text-sm"><VerdictPill verdict={verdict} /> <span className="font-bold">{number}</span></li>
+          })}
+        </ul>
+      )}
+      {items?.length > 0 && (
+        <>
+          <h3 className="mt-6 text-sm font-semibold">Most recent</h3>
+          <ul className="mt-2 divide-y divide-slate-200 dark:divide-slate-800">
+            {items.slice(0, 4).map((item) => (
+              <li key={item.id} className="flex flex-wrap items-center justify-between gap-2 py-2 text-sm">
+                <Link to={item.kind === 'comparison' ? `/comparisons/${item.id}` : `/investigations/${item.id}`} className="min-w-0 flex-1 basis-60 break-words font-medium hover:underline">{item.title}</Link>
+                {item.kind === 'comparison' ? <span className="text-xs font-semibold">Comparison</span> : <VerdictPill verdict={item.verdict} />}
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
+    </section>
+  )
+}
+
 export default function Dashboard() {
+  const features = useFeatures()
   const [stats, setStats] = useState(null)
   const [charts, setCharts] = useState(null)
   const [loading, setLoading] = useState(true)
@@ -91,11 +142,11 @@ export default function Dashboard() {
 
   const pieData = [
     {
-      name: 'Fake',
+      name: 'Fake-like',
       value: fakeCount,
     },
     {
-      name: 'Real',
+      name: 'Real-like',
       value: realCount,
     },
   ]
@@ -127,9 +178,11 @@ export default function Dashboard() {
         </h1>
 
         <p className="mt-1 text-slate-500">
-          Your news analysis overview
+          The style numbers describe how texts are written, not whether they are true.
         </p>
       </motion.div>
+
+      {features?.investigations && <InvestigationSummary />}
 
 
       {/* =====================================================
@@ -139,21 +192,21 @@ export default function Dashboard() {
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
 
         <StatCard
-          title="Total Analyses"
+          title="Style checks"
           value={totalAnalyses}
           icon={BarChart3}
           color="brand"
         />
 
         <StatCard
-          title="Fake News"
+          title="Fake-like style"
           value={fakeCount}
           icon={ShieldAlert}
           color="red"
         />
 
         <StatCard
-          title="Real News"
+          title="Real-like style"
           value={realCount}
           icon={ShieldCheck}
           color="green"
@@ -184,7 +237,7 @@ export default function Dashboard() {
           <h3 className="flex items-center gap-2 text-lg font-semibold">
             <TrendingUp className="h-5 w-5 text-brand-600" />
 
-            Fake vs Real Distribution
+            Writing style of checked texts
           </h3>
 
           <div className="mt-6 h-72">
@@ -309,14 +362,14 @@ export default function Dashboard() {
                   <Bar
                     dataKey="fake"
                     fill="#ef4444"
-                    name="Fake"
+                    name="Fake-like"
                     radius={[4, 4, 0, 0]}
                   />
 
                   <Bar
                     dataKey="real"
                     fill="#10b981"
-                    name="Real"
+                    name="Real-like"
                     radius={[4, 4, 0, 0]}
                   />
 

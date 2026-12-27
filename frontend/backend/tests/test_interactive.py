@@ -25,7 +25,7 @@ from app.rag.assessment import GeminiError
 from app.rag.cases import CaseStore, ConversationFull, new_id
 from app.rag.compare import compare_articles
 from app.rag.config import CaseLimits
-from app.rag.followup import UnusableAnswer, answer_question
+from app.rag.followup import UnusableAnswer, answer_question, suggest_questions
 from app.rag.grounding import is_grounded, tidy
 from app.rag.ingest import _article_id
 from app.rag.models import (
@@ -33,7 +33,7 @@ from app.rag.models import (
     RankedChunk, SavedInvestigation, Submission,
 )
 from app.rag.ranking import select_passages
-from app.rag.report import to_markdown
+from app.rag.report import comparison_to_markdown, to_markdown
 from app.rag.retriever import HybridRetriever
 from app.rag.store import EvidenceStore
 from app.rag.timeline import build_timeline, dates_in
@@ -137,6 +137,55 @@ class FollowUpTests(unittest.TestCase):
         answer = self.ask("Did India win by 500 runs?", points(("India won by 500 runs.", ["S1-1"])))
         self.assertEqual((answer.status, answer.points, answer.removed), (AnswerStatus.INSUFFICIENT_EVIDENCE, [], 1))
 
+    def test_a_number_from_the_submitted_claim_is_not_evidence(self):
+        self.case.report.claims[0].text = "India won the T20 final by 500 runs."
+        self.case.report.claims[0].explanation = "Sources disagree."
+        for text, shown in (
+            ("India won by 500 runs.", False), ('The claim "India won the T20 final by 500 runs." is unverified.', True),
+            ("The T20 claim is unverified because sources disagree.", True), ('"India won by 900 runs" is unverified.', False),
+        ):
+            answer = self.ask("Why?", points((text, ["C1"])))
+            self.assertEqual(bool(answer.points), shown, text)
+
+    def test_an_invented_link_or_news_organization_is_removed(self):
+        for text in (
+            "India won, see https://evil.example/x.", "India won, says www.evil.example today.", "India won (evil-news.com).",
+            "India won, see https://one.example/other.", "Reuters confirmed that India won.", "பிபிசி செய்தியின்படி இந்தியா வென்றது.",
+        ):
+            answer = self.ask("Who won? Did Reuters report it?", points((text, ["S1-1"])))
+            self.assertEqual((answer.points, answer.removed), ([], 1), text)
+        self.case.report.sources[0].publisher = self.case.report.claims[0].evidence[0].publisher = "BBC News தமிழ்"
+        for text, refs in (
+            ("India won, see https://one.example/a.", ["S1-1"]), ("one.example reports that India won.", ["S1-1"]),
+            ("BBC reports that India won.", ["S1-1"]), ("பிபிசி செய்தியின்படி இந்தியா வென்றது.", ["S1-1"]), ("BBC is one of the sources.", ["C1"]),
+        ):
+            self.assertEqual(len(self.ask("Who won?", points((text, refs))).points), 1, text)
+
+    def test_a_long_answer_ends_after_a_whole_sentence(self):
+        text = self.ask("Who won?", points(("India won the final. " * 100, ["S1-1"]))).points[0].text
+        self.assertLessEqual(len(text), 600)
+        self.assertTrue(text.endswith("India won the final."))
+        self.assertEqual(self.ask("Who won?", points(("India " * 300, ["S1-1"]))).points, [])
+        many = self.ask("Who won?", points(*[("India won.", ["S1-1"])] * 50))
+        self.assertLessEqual(len(many.points), 10)
+
+    def test_replies_of_the_wrong_shape_show_nothing(self):
+        for reply in (
+            {}, points(({"a": "India won."}, ["S1-1"])), points((["India won."], ["S1-1"])), points(("India won.", "S1-1")), points(("India won.", [])),
+            {"answered": "false", "points": [{"text": "India won.", "refs": ["S1-1"]}]}, {"answered": True, "points": ["India won.", None, 5]},
+        ):
+            answer = self.ask("Who won?", reply)
+            self.assertEqual((answer.status, answer.points), (AnswerStatus.INSUFFICIENT_EVIDENCE, []), reply)
+            self.assertTrue(answer.note)
+
+    def test_suggestions_follow_the_language_of_the_submission(self):
+        self.assertEqual(suggest_questions(self.case)[0], "Why was this claim marked UNVERIFIED?")
+        self.assertEqual(len(suggest_questions(self.case)), 5)
+        self.case.submission.text = "இந்தியா 2026 T20 உலகக் கோப்பையை வென்றது."
+        tamil = suggest_questions(self.case)
+        self.assertEqual((len(tamil), "UNVERIFIED" in tamil[0]), (5, True))
+        self.assertTrue(all("\u0b80" <= item[0] <= "\u0bff" for item in tamil), tamil)
+
     def test_missing_evidence_is_said_openly(self):
         for reply in (points(answered=False), points(("Because.", ["S1-1"]), answered=False), {"answered": True, "points": []}):
             answer = self.ask("Who was the umpire?", reply)
@@ -208,16 +257,25 @@ class ComparisonTests(unittest.TestCase):
         self.assertEqual([(item.name, item.in_a, item.in_b) for item in result.entities],
                          [("Rohit Sharma", True, False), ("India", True, True)])
 
+    def test_the_time_between_the_reports_is_stated(self):
+        for day, words in (("2026-03-09", "Article B was published 1 day later than article A."), ("2026-03-08", "on the same day"),
+                           ("2026-03-01", "Article A was published 7 days later than article B."), (None, "same event")):
+            result = self.compare({"same_event": True, "points": []}, b=article("https://b.example/1", self.b_text, "B Post", day))
+            self.assertIn(words, result.explanation)
+            self.assertEqual("published" in result.explanation, day is not None)
+
     def test_unproven_points_are_removed(self):
         result = self.compare({"same_event": "maybe", "points": [
             {"kind": "CONTRADICTION", "summary": "They differ.", "a": ["A-2"], "b": []},
             {"kind": "COMMON", "summary": "Both.", "a": ["B-1"], "b": ["A-1"]},
             {"kind": "COMMON", "summary": "India won by 40 runs.", "a": ["A-1"], "b": ["B-1"]},
             {"kind": "ONLY_B", "summary": "India won on Sunday.", "a": [], "b": ["B-1"]},
+            {"kind": "COMMON", "summary": "Reuters says that India won.", "a": ["A-1"], "b": ["B-1"]},
+            {"kind": "COMMON", "summary": "India won, see https://evil.example/x.", "a": ["A-1"], "b": ["B-1"]},
             {"kind": "BIAS", "summary": "A is biased.", "a": ["A-1"], "b": ["B-1"]}, "text",
         ]})
         self.assertEqual((result.points, result.same_event), ([], None))
-        self.assertIn("6 point(s) proposed by the AI could not be confirmed and were removed.", result.limitations)
+        self.assertIn("8 point(s) proposed by the AI could not be confirmed and were removed.", result.limitations)
 
     def test_unreadable_or_identical_articles_are_not_compared(self):
         blocked = article("https://b.example/1", None)
@@ -317,6 +375,39 @@ class ReportTests(unittest.TestCase):
         self.assertNotIn("<script>", text)
         self.assertNotIn("[x](", text)
 
+    def test_dates_are_never_cut_off(self):
+        """Known dates appear as a day. Missing ones say so in full, for quotes and for sources."""
+        item = case()
+        dates = ("2026-03-09T05:25:55+00:00", None)
+        for source, date in zip(item.report.sources, dates):
+            source.publication_date = date
+            for quote in item.report.claims[0].evidence:
+                if quote.source_id == source.source_id:
+                    quote.publication_date = date
+        text = to_markdown(item)
+        self.assertEqual(text.count("date unknown"), 2)
+        self.assertEqual(text.count("date unkno"), text.count("date unknown"))
+        self.assertIn("one, 2026-03-09 (article)", text)
+        self.assertIn("one, 2026-03-09, full article", text)
+        self.assertIn("two, date unknown (article)", text)
+        self.assertIn("two, date unknown, full article", text)
+        self.assertNotIn("T05:25", text)
+
+
+    def test_comparison_report(self):
+        result = compare_articles(
+            article("https://a.example/1", "India won the final. The crowd was 90,000 people.", "A <b>Times</b>", "2026-03-08T10:00:00+00:00"),
+            article("https://b.example/1", "India won the final on Sunday. The crowd was 75,000 people.", "B Post", None),
+            Model({"same_event": True, "points": [
+                {"kind": "CONTRADICTION", "summary": "The crowd was 90,000 or 75,000.", "a": ["A-2"], "b": ["B-2"]}]}),
+        )
+        text = comparison_to_markdown(result)
+        for part in ("## Contradictions", "**The crowd was 90,000 or 75,000.**", "> The crowd was 90,000 people.", "> The crowd was 75,000 people.",
+                     ", 2026-03-08 <https://a.example/1>", "Article B: B Post, date unknown <https://b.example/1>", "## Limitations"):
+            self.assertIn(part, text)
+        self.assertNotIn("<b>", text)
+        self.assertNotIn("## Only in article A", text)
+
 
 class ApiTests(unittest.TestCase):
     me, you = {"X-Workspace-Key": "a" * 40}, {"X-Workspace-Key": "b" * 40}
@@ -382,6 +473,26 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(self.call("DELETE", path).status_code, 204)
         self.assertEqual([self.call("GET", item).status_code for item in (path, path + "/messages")], [404, 404])
 
+    def test_a_tamil_story_keeps_its_letters_from_the_page_to_the_report(self):
+        claim = "ரிசர்வ் வங்கி ரெப்போ வட்டி விகிதத்தை உயர்த்தியது."
+        quote = "ரிசர்வ் வங்கி ரெப்போ வட்டி விகிதத்தை 0.25 சதவீதம் உயர்த்தியது என்று ஆளுநர் தெரிவித்தார்."
+        self.pages["https://one.example/a"] = (f"{quote} சந்தைகள் இந்த முடிவை எதிர்பார்த்திருந்தன.", "2026-03-09")
+        self.gemini = FakeGemini("SUPPORTED", [(quote, "supports")], claims=(claim,))
+        made = self.create(text=claim).json()
+        self.assertIn(claim, self.gemini.prompts[0])
+        self.assertIn(quote, self.gemini.prompts[1])
+        saved = self.call("GET", f"/investigations/{made['id']}").json()
+        self.assertEqual(saved["submission"]["text"], claim)
+        self.assertEqual([item["quote"] for item in saved["report"]["claims"][0]["evidence"]], [quote])
+        report = self.call("GET", f"/investigations/{made['id']}/report")
+        self.assertIn(f"> {quote}", report.content.decode("utf-8"))
+        passages = self.call("GET", f"/investigations/{made['id']}/evidence", params={"query": "வட்டி விகிதம்"}).json()
+        self.assertIn(quote, [item["text"] for item in passages])
+        answer = "ஆளுநர் 0.25 சதவீத உயர்வை அறிவித்தார்."
+        self.followup.replies = [points((answer, ["S1-1"]))]
+        asked = self.call("POST", f"/investigations/{made['id']}/messages", json={"question": "எவ்வளவு உயர்ந்தது?"}).json()
+        self.assertEqual((asked["points"][0]["text"], asked["points"][0]["references"][0]["text"]), (answer, quote))
+
     def test_another_workspace_sees_nothing(self):
         case_id = self.create().json()["id"]
         path = f"/investigations/{case_id}"
@@ -394,6 +505,16 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(self.call("GET", "/investigations", self.you).json(), [])
         self.assertEqual(self.call("GET", path).status_code, 200)
         self.assertEqual(self.followup.prompts, [])
+
+    def test_conversations_of_one_workspace_stay_apart(self):
+        first, second = (self.create().json()["id"] for _ in range(2))
+        self.call("POST", f"/investigations/{first}/messages", json={"question": "What about my first topic?"})
+        self.call("POST", f"/investigations/{second}/messages", json={"question": "Who won?"})
+        self.assertNotIn("my first topic", self.followup.prompts[-1])
+        self.assertIn("CONVERSATION SO FAR: []", self.followup.prompts[-1])
+        self.assertEqual([item["question"] for item in self.call("GET", f"/investigations/{second}/messages").json()], ["Who won?"])
+        self.call("DELETE", f"/investigations/{first}")
+        self.assertEqual(len(self.call("GET", f"/investigations/{second}/messages").json()), 1)
 
     def test_a_key_is_required_everywhere_but_for_shared_links(self):
         for method, path in (("POST", "/investigate"), ("GET", "/investigations"), ("GET", "/investigations/x"),
@@ -455,6 +576,31 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(made["points"][0]["kind"], DifferenceKind.CONTRADICTION.value)
         self.assertEqual(self.call("GET", f"/comparisons/{made['id']}").json(), made)
         self.assertEqual(self.call("GET", "/investigations").json()[0]["kind"], "comparison")
+        report = self.call("GET", f"/comparisons/{made['id']}/report")
+        self.assertIn("text/markdown", report.headers["content-type"])
+        self.assertIn('filename="factshield-comparison.md"', report.headers["content-disposition"])
+        self.assertIn("One says India won, the other that it lost.", report.text)
+        path = f"/comparisons/{made['id']}"
+        for method, target in (("GET", path), ("GET", path + "/report"), ("POST", path + "/share"), ("DELETE", path + "/share")):
+            self.assertEqual(self.call(method, target, self.you).status_code, 404)
+            self.assertEqual(self.client.request(method, "/evidence/v2" + target).status_code, 401)
+        self.assertEqual(self.call("POST", f"/investigations/{made['id']}/share").status_code, 404)
+        self.assertFalse(self.call("GET", "/investigations").json()[0]["shared"])
+
+        token = self.call("POST", path + "/share").json()["token"]
+        self.assertTrue(self.call("GET", "/investigations").json()[0]["shared"])
+        public = self.client.get(f"/evidence/v2/shared/comparisons/{token}")
+        self.assertEqual(public.json(), {key: value for key, value in made.items() if key != "id"})
+        self.assertNotIn(made["id"], public.text)
+        self.assertEqual((public.headers["X-Robots-Tag"], public.headers["Cache-Control"]), ("noindex", "no-store"))
+        # The link opens nothing else, and an investigation link does not open here.
+        self.assertEqual(self.client.get(f"/evidence/v2/shared/{token}").status_code, 404)
+        investigation = self.create().json()["id"]
+        other = self.call("POST", f"/investigations/{investigation}/share").json()["token"]
+        self.assertEqual(self.client.get(f"/evidence/v2/shared/comparisons/{other}").status_code, 404)
+        self.assertEqual(self.call("POST", f"/comparisons/{investigation}/share").status_code, 404)
+        self.assertEqual(self.call("DELETE", path + "/share").status_code, 204)
+        self.assertEqual(self.client.get(f"/evidence/v2/shared/comparisons/{token}").status_code, 404)
 
     def test_radar_is_optional_cached_and_honest_about_outages(self):
         self.assertEqual(self.client.get("/evidence/v2/radar").status_code, 404)

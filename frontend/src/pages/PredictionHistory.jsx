@@ -12,6 +12,7 @@ import {
 import Badge from '../components/common/Badge'
 import { TableSkeleton } from '../components/common/Skeleton'
 import { predictionService } from '../services'
+import { errorMessage } from '../services/api'
 
 export default function PredictionHistory() {
   const [history, setHistory] = useState([])
@@ -49,8 +50,8 @@ export default function PredictionHistory() {
       }
 
       toast.success('Prediction deleted')
-    } catch {
-      toast.error('Delete failed')
+    } catch (error) {
+      toast.error(errorMessage(error, 'Delete failed'))
     }
   }
 
@@ -83,7 +84,7 @@ export default function PredictionHistory() {
 
     const matchesFilter =
       filter === 'all' ||
-      item.prediction === filter
+      String(item.prediction).toLowerCase() === filter
 
     return matchesSearch && matchesFilter
   })
@@ -114,6 +115,7 @@ export default function PredictionHistory() {
 
             <input
               type="text"
+              aria-label="Search the history"
               placeholder="Search prediction history..."
               value={search}
               onChange={(e) => setSearch(e.target.value)}
@@ -122,13 +124,14 @@ export default function PredictionHistory() {
           </div>
 
           <select
+            aria-label="Filter by style"
             value={filter}
             onChange={(e) => setFilter(e.target.value)}
             className="input-field max-w-[180px]"
           >
             <option value="all">All Results</option>
-            <option value="fake">Fake News</option>
-            <option value="real">Real News</option>
+            <option value="fake">Fake-like style</option>
+            <option value="real">Real-like style</option>
           </select>
 
           <button
@@ -218,6 +221,7 @@ export default function PredictionHistory() {
                     <div className="flex gap-2">
 
                       <button
+                        aria-label="Show details"
                         onClick={() => setSelected(item)}
                         className="rounded-lg p-2 transition hover:bg-slate-100 dark:hover:bg-slate-800"
                       >
@@ -225,6 +229,7 @@ export default function PredictionHistory() {
                       </button>
 
                       <button
+                        aria-label="Delete"
                         onClick={() =>
                           handleDelete(item.id)
                         }

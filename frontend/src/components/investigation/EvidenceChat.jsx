@@ -25,6 +25,43 @@ function References({ items }) {
   )
 }
 
+// Every headline is always in the reply, so only sentences from articles count as a match.
+const sentences = (items) => items.filter((item) => item.kind === 'ARTICLE_SENTENCE')
+
+/** Shown when the AI cannot answer: the publishers' own sentences, without any interpretation. */
+function Passages({ investigationId, question }) {
+  const [items, setItems] = useState(null)
+  const [state, setState] = useState('idle')
+
+  const find = async () => {
+    setState('loading')
+    try {
+      const { data } = await investigationService.passages(investigationId, question)
+      setItems(sentences(data))
+      setState('done')
+    } catch {
+      setState('failed')
+    }
+  }
+
+  if (state === 'done') {
+    return (
+      <div className="mt-4 rounded-2xl bg-slate-100 px-4 py-3 text-sm dark:bg-slate-800">
+        <p className="font-semibold">Related passages, not an answer</p>
+        {items.length === 0
+          ? <p className="mt-1">No readable article passage was found for this question.</p>
+          : <div className="max-h-80 overflow-y-auto"><References items={items} /></div>}
+      </div>
+    )
+  }
+  return (
+    <div className="mt-3 text-sm">
+      <button type="button" disabled={state === 'loading'} onClick={find} className="font-semibold underline">Show related passages without AI</button>
+      {state === 'failed' && <p role="alert" className="mt-1">The passages could not be loaded.</p>}
+    </div>
+  )
+}
+
 function Answer({ exchange }) {
   return (
     <li className="space-y-3">
@@ -49,6 +86,7 @@ export default function EvidenceChat({ investigationId, suggestions = [] }) {
   const [question, setQuestion] = useState('')
   const [pending, setPending] = useState('')
   const [error, setError] = useState('')
+  const [failed, setFailed] = useState('')
   const [historyError, setHistoryError] = useState('')
   const listRef = useRef(null)
 
@@ -83,6 +121,7 @@ export default function EvidenceChat({ investigationId, suggestions = [] }) {
     } catch (err) {
       // The question stays in the box, so it can be sent again.
       setQuestion(asked)
+      setFailed(asked)
       setError(errorMessage(err, 'Your question could not be answered.'))
     } finally {
       setPending('')
@@ -114,7 +153,7 @@ export default function EvidenceChat({ investigationId, suggestions = [] }) {
         </ul>
       </div>
 
-      {error && <div className="mt-4"><ErrorNotice>{error}</ErrorNotice></div>}
+      {error && <div className="mt-4"><ErrorNotice>{error}</ErrorNotice><Passages key={failed} investigationId={investigationId} question={failed} /></div>}
       {open.length > 0 && !pending && (
         <ul className="mt-4 flex flex-wrap gap-2" aria-label="Suggested questions">
           {open.slice(0, 4).map((item) => (

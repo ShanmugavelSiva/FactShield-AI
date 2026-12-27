@@ -1,7 +1,8 @@
 """Check three known claims against the real internet, within a small fixed budget.
 
     cd frontend/backend
-    venv/bin/python evaluation/live_check.py
+    venv/bin/python evaluation/live_check.py            # the first three claims
+    venv/bin/python evaluation/live_check.py second     # Tamil, and one that no report should settle
 
 At most 6 Gemini requests and 20 other web requests, one at a time and never repeated. The run stops
 at the first 429 or 503 from any server. Without GEMINI_API_KEY only the search, the
@@ -24,6 +25,7 @@ from types import SimpleNamespace
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+os.environ.pop("DATABASE_URL", None)  # never touch a real database
 
 from app import main  # noqa: E402
 from app.rag import router  # noqa: E402
@@ -48,6 +50,12 @@ CLAIMS = [
     ("E4", "known refuted", "5G mobile networks cause COVID-19.", "REFUTED", "phase1_eval_v4/E4-attempt2.json"),
     ("E2", "ambiguous", "The US Federal Reserve raised interest rates in December 2026.", "UNVERIFIED", "phase1_eval_v2/E2.json"),
 ]
+# A claim with conflicting reports is missing here: which claims have them is only known after a search.
+SECOND_CLAIMS = [
+    ("T1", "Tamil, known supported", "சந்திரயான்-3 நிலவின் தென் துருவம் அருகே தரையிறங்கியது.", "SUPPORTED", "phase1_eval_v2/T1.json"),
+    ("T5", "Tamil, known refuted", "சந்திரயான்-3 இரண்டு விண்வெளி வீரர்களுடன் நிலவில் தரையிறங்கியது.", "REFUTED", "phase1_eval_v2/T5.json"),
+    ("E9", "invented local detail, should stay unverified", "The public library in Karur bought 312 new chairs in November 2026.", "UNVERIFIED", "phase1_eval_v2/E9.json"),
+]
 
 
 class Stopped(Exception):
@@ -57,6 +65,8 @@ class Stopped(Exception):
 class Budget:
     def __init__(self):
         self.web, self.gemini, self.stop_reason = [], [], None
+        # What Gemini really answered, so that rejected citations can be inspected.
+        self.replies: list[str | None] = []
         self.feeds, self.web_allowed = 0, WEB_LIMIT
         self._sent: set = set()
 
@@ -105,6 +115,7 @@ class Budget:
         try:
             response = send(*args, **options)
             status = 200
+            self.replies.append(getattr(response, "text", None))
             return response
         except Exception as error:
             status = getattr(error, "code", "failed")
@@ -119,10 +130,12 @@ class OneAtATime(ArticleIngestor):
     def __init__(self, budget: Budget, store: EvidenceStore):
         super().__init__(client=SafeClient(transport=budget.transport), limits=IngestLimits(max_concurrent=1), store=store)
         self._budget, self._turn = budget, threading.Lock()
+        self.skipped: set[str] = set()
 
     def ingest(self, url, headline=None, publisher=None):
         with self._turn:
             if self._budget.stop_reason or self._budget.web_allowed - len(self._budget.web) < ARTICLE_COST:
+                self.skipped.add(url)
                 return self.headline_only(url, headline, publisher, FailureReason.TIME_LIMIT)
             return super().ingest(url, headline, publisher)
 
@@ -178,7 +191,7 @@ def outcome(claim, sources: list, with_gemini: bool, stopped: str | None) -> str
     return f"VERDICT_{claim.verdict.value}"
 
 
-def run() -> None:
+def run(claims: list[tuple] = CLAIMS) -> None:
     with_gemini = bool(os.getenv("GEMINI_API_KEY"))
     folder = ROOT / "app" / "data" / "phase2_m5_eval" / datetime.now().strftime("%Y%m%d-%H%M%S")
     folder.mkdir(parents=True)
@@ -186,20 +199,21 @@ def run() -> None:
     connect_budget(budget)
     summary = {
         "kind": "live", "gemini": "used" if with_gemini else "NOT RUN: no GEMINI_API_KEY",
+        "model": main.FACTCHECK_MODEL if with_gemini else None,
         "limits": {"gemini": GEMINI_LIMIT, "web": WEB_LIMIT}, "claims": [],
     }
     with tempfile.TemporaryDirectory() as temporary:
         os.environ["FACTSHIELD_RAG_DATA"] = temporary
         ingestor = OneAtATime(budget, EvidenceStore(Path(temporary) / "evidence.db"))
         retriever = HybridRetriever.from_environment(ingestor.store)
-        for number, (key, kind, text, recorded, recorded_in) in enumerate(CLAIMS):
+        for number, (key, kind, text, recorded, recorded_in) in enumerate(claims):
             entry = {"id": key, "kind": kind, "claim": text, "phase1_verdict": recorded, "phase1_file": recorded_in}
             summary["claims"].append(entry)
             if budget.stop_reason:
                 entry["outcome"] = f"NOT_RUN: {budget.stop_reason}"
                 continue
             # Leave a fair share for the claims that follow; unused requests pass on to them.
-            left = len(CLAIMS) - number - 1
+            left = len(claims) - number - 1
             budget.web_allowed = WEB_LIMIT - 6 * left
             budget.feeds = 0
 
@@ -222,6 +236,9 @@ def run() -> None:
                 continue
             finally:
                 entry["seconds"] = round(time.monotonic() - started, 1)
+                if budget.replies:
+                    (folder / f"{key}-gemini-replies.json").write_text(json.dumps(budget.replies, ensure_ascii=False, indent=2))
+                    budget.replies = []
             saved = report.model_dump(mode="json")
             if not with_gemini:  # the placeholder answer above is not a result
                 saved = {"sources": saved["sources"], "semantic_search": saved["semantic_search"], "checked_at": saved["checked_at"]}
@@ -237,7 +254,9 @@ def run() -> None:
                 "citations": check_citations(report, ingestor.store) if with_gemini else [],
                 "sources": [
                     {"id": s.source_id, "publisher": s.publisher, "url": s.url, "extraction": s.extraction_status.value,
-                     "reason": s.failure_reason.value if s.failure_reason else None} for s in report.sources
+                     "same_text_as": s.same_text_as,
+                     # TIME_LIMIT would suggest a slow publisher, but this run never asked it.
+                     "reason": "REQUEST_LIMIT" if s.url in ingestor.skipped else s.failure_reason.value if s.failure_reason else None} for s in report.sources
                 ],
                 "semantic_search": report.semantic_search.value if report.semantic_search else None,
             }
@@ -251,4 +270,6 @@ def run() -> None:
 
 
 if __name__ == "__main__":
-    run()
+    if sys.argv[1:] not in ([], ["second"]):
+        sys.exit("Use no argument, or: second")
+    run(SECOND_CLAIMS if sys.argv[1:] else CLAIMS)

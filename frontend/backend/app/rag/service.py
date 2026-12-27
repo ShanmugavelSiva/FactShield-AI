@@ -18,9 +18,9 @@ from app.rag.config import InvestigationLimits
 from app.rag.ingest import ArticleIngestor, IngestBusy
 from app.rag.models import (
     Article, AssessmentStatus, ClaimReport, ComponentStatus, ExtractionStatus, FailureReason,
-    InvestigationReport, SourceReport,
+    InvestigationReport, JobStage, SourceReport,
 )
-from app.rag.ranking import select_passages
+from app.rag.ranking import is_near_copy, select_passages
 from app.rag.retriever import HybridRetriever
 
 
@@ -33,17 +33,24 @@ class Investigator:
         self._search_news, self._generate, self._ingestor = search_news, generate_json, ingestor
         self._retriever, self._limits, self._clock = retriever, limits, clock
 
-    def investigate(self, text: str, own_article: Article | None = None) -> InvestigationReport:
+    def investigate(
+        self, text: str, own_article: Article | None = None, progress: Callable[[JobStage], None] = lambda stage: None,
+    ) -> InvestigationReport:
         """Raises GeminiError only if the claims cannot be extracted.
 
         `own_article` is the article the text came from. It cannot confirm itself.
+        `progress` is called before each step.
         """
-        extracted = extract_claims(text, self._generate)
+        progress(JobStage.FINDING_CLAIMS)
+        skipped: list[str] = []
+        extracted = extract_claims(text, self._generate, skipped)
         claims = {f"C{number}": claim for number, claim in enumerate(extracted, start=1)}
+        progress(JobStage.SEARCHING)
         with ThreadPoolExecutor(max_workers=SEARCH_WORKERS) as pool:
             found = dict(zip(claims, pool.map(
                 lambda claim: self._search_news(claim.text, self._limits.results_per_claim), claims.values()
             )))
+        progress(JobStage.READING_ARTICLES)
         sources, articles = self._read_articles(list(found.values()), text, own_article)
         readable = [item.article_id for item in articles.values() if item.extraction_status is ExtractionStatus.FULL_ARTICLE]
         semantic: ComponentStatus | None = None
@@ -68,6 +75,7 @@ class Investigator:
         message = ""
         answers: dict[str, dict] = {}
         if numbered:
+            progress(JobStage.ASSESSING)
             try:
                 raw = request_assessments(claims, sources, numbered, self._generate)
                 if raw is None:
@@ -83,7 +91,7 @@ class Investigator:
         ]
         verdict, explanation = _overall(reports)
         return InvestigationReport(
-            verdict=verdict, explanation=explanation, claims=reports, sources=sources, semantic_search=semantic,
+            verdict=verdict, explanation=explanation, claims=reports, sources=sources, semantic_search=semantic, skipped_claims=skipped,
             checked_at=datetime.now(timezone.utc).isoformat(),
         )
 
@@ -119,6 +127,7 @@ class Investigator:
             if article.article_id in articles or (article.content_hash and article.content_hash in hashes):
                 continue
             hashes |= {article.content_hash} if article.content_hash else set()
+            original = next((source for source in sources if _repeats(article, articles[source.article_id])), None)
             articles[article.article_id] = article
             feed_date = parse_published_at(item.get("published_at"))
             sources.append(SourceReport(
@@ -128,6 +137,7 @@ class Investigator:
                 date_from="page" if article.publication_date else "feed" if feed_date else None,
                 extraction_status=article.extraction_status, failure_reason=article.failure_reason,
                 content_hash=article.content_hash,
+                same_text_as=(original.same_text_as or original.source_id) if original else None,
             ))
         return sources, articles
 
@@ -151,9 +161,10 @@ class Investigator:
             report.explanation = f"{message} This claim has no verdict. The sources found are listed."
             return report
         report.assessment_status = AssessmentStatus.ASSESSED
-        report.verdict, report.explanation, report.evidence, report.conflicting_evidence, report.limitations = judge(
-            answer, numbered, sources, claim.text
-        )
+        (
+            report.verdict, report.explanation, report.evidence, report.conflicting_evidence, report.limitations,
+            report.publishers, report.publisher_check,
+        ) = judge(answer, numbered, sources, claim.text)
         if not report.evidence and report.search_status is not SearchStatus.RESULTS_FOUND:
             report.explanation = _unretrieved_explanation(report.search_status)
         return report
@@ -165,6 +176,14 @@ def _is_own_article(article: Article, own: Article | None) -> bool:
     # The same story, found through a link that could not be opened, has only its headline.
     same_headline = article.article_text is None and normalize_for_match(article.title) == normalize_for_match(own.title)
     return article.article_id == own.article_id or bool(article.title) and same_headline
+
+
+def _repeats(article: Article, other: Article) -> bool:
+    """True if the second report is not a separate one: the same agency text, or the same headline."""
+    if article.article_text and other.article_text:
+        return is_near_copy(article.article_text, other.article_text)
+    # Without both texts only the headline can be compared.
+    return bool(article.title) and normalize_for_match(article.title) == normalize_for_match(other.title)
 
 
 def _is_same_text(submission: str, article_text: str | None) -> bool:

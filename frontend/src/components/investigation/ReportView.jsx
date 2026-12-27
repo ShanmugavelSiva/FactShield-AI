@@ -4,6 +4,23 @@ import VerdictPill from '../common/VerdictPill'
 import EvidenceQuote, { PublisherLink, stances } from './Evidence'
 import { extraction, formatDate } from './format'
 
+/** How many publishers count. Only `publisher_check` knows who was read in full. */
+function Publishers({ claim }) {
+  const check = claim.publisher_check
+  if (!check) {
+    // An older report, or a claim that was not settled. `publishers` includes headlines.
+    if (!(claim.publishers > 0)) return null
+    return <p className="mt-2 text-xs text-slate-600 dark:text-slate-400">Publishers cited for or against this claim: {claim.publishers}. This may include some known only by a headline.</p>
+  }
+  return (
+    <div className="mt-2 text-xs leading-5 text-slate-600 dark:text-slate-400">
+      <p>Separate publishers with a full article behind this result: {check.full_articles.length}{check.full_articles.length > 0 && ` (${check.full_articles.join(', ')})`}</p>
+      {check.headline_only.length > 0 && <p>Headline-only sources, not counted: {check.headline_only.length} ({check.headline_only.join(', ')})</p>}
+      <p>Confirmation by {check.required} publishers: {check.passed ? 'established' : 'not established'}</p>
+    </div>
+  )
+}
+
 function ClaimCard({ claim, number }) {
   return (
     <Card className="break-inside-avoid-page">
@@ -15,6 +32,7 @@ function ClaimCard({ claim, number }) {
           <VerdictPill verdict={claim.verdict} />
         </div>
         <p className="mt-3 break-words text-sm leading-6 text-slate-700 dark:text-slate-200">{claim.explanation}</p>
+        <Publishers claim={claim} />
         {stances.map(({ key, title }) => {
           const items = claim.evidence.filter((item) => item.stance === key)
           if (items.length === 0) return null
@@ -83,6 +101,7 @@ export function SourceList({ sources, selected, onSelect }) {
               {formatDate(source.publication_date)}{source.date_from === 'feed' && ' (from the news feed)'}
             </p>
             <p className={clsx('mt-1 text-xs font-medium', status?.good ? 'text-emerald-700 dark:text-emerald-300' : 'text-amber-800 dark:text-amber-300')}>{status?.label || 'Unknown'}</p>
+            {source.same_text_as && <p className="mt-1 text-xs font-medium text-amber-800 dark:text-amber-300">Repeats {source.same_text_as}, so it is not counted as a separate source</p>}
             {onSelect && status?.good && (
               <label className="mt-3 flex items-center gap-2 text-xs print:hidden">
                 <input type="checkbox" checked={selected.includes(source.url)} disabled={!selected.includes(source.url) && selected.length === 2} onChange={() => onSelect(source.url)} />
@@ -121,8 +140,19 @@ export default function ReportView({ item, sourceActions, selected, onSelect }) 
 
       {report.claims.map((claim, index) => <ClaimCard key={claim.id} claim={claim} number={index + 1} />)}
 
+      {report.skipped_claims?.length > 0 && (
+        <Card>
+          <h2 className="text-lg font-bold">Not checked</h2>
+          <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">The AI also listed these claims, but they could not be matched with your text.</p>
+          <ul className="mt-3 list-disc space-y-1 pl-5 text-sm">{report.skipped_claims.map((claim) => <li key={claim} className="break-words">{claim}</li>)}</ul>
+        </Card>
+      )}
+
       <Card>
         <h2 className="text-lg font-bold">Sources ({report.sources.length})</h2>
+        {(report.semantic_search === 'UNAVAILABLE' || report.semantic_search === 'PARTIAL') && (
+          <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">Passages were {report.semantic_search === 'PARTIAL' ? 'partly' : 'only'} matched by keywords, because search by meaning was not available. Relevant passages with other words may be missing.</p>
+        )}
         <SourceList sources={report.sources} selected={selected} onSelect={onSelect} />
         {sourceActions}
       </Card>

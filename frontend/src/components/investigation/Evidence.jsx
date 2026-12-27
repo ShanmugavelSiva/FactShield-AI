@@ -28,7 +28,7 @@ export default function EvidenceQuote({ item, showStance = false }) {
       <blockquote className="break-words text-sm leading-6">“{item.quote ?? item.text}”</blockquote>
       <figcaption className="mt-1 text-xs text-slate-600 dark:text-slate-400">
         {label && `[${label}] `}<PublisherLink url={item.url}>{item.publisher || 'Open source'}</PublisherLink>
-        {' · '}{formatDate(item.publication_date)}{item.kind === 'HEADLINE' && ' · headline'}
+        {' · '}{formatDate(item.publication_date)}{item.kind === 'HEADLINE' && ` · ${item.origin || 'headline'}`}
       </figcaption>
     </figure>
   )

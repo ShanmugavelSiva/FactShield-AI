@@ -1,11 +1,121 @@
-import { useState } from 'react'
-import { Copy, Eye, EyeOff, KeyRound, Save } from 'lucide-react'
+import { useEffect, useState } from 'react'
+import { Link } from 'react-router-dom'
+import { Copy, Eye, EyeOff, KeyRound, LogOut, Save } from 'lucide-react'
 import toast from 'react-hot-toast'
 import Card from '../components/common/Card'
 import { useAuth } from '../context/AuthContext'
+import { useFeatures } from '../context/FeaturesContext'
+import { accountService } from '../services'
+import { errorMessage } from '../services/api'
 import { isValidKey } from '../services/workspace'
 
+function Account() {
+  const { username, logout, changePassword, deleteAccount } = useAuth()
+  const [form, setForm] = useState({ old: '', next: '' })
+  const [password, setPassword] = useState('')
+  const [deleting, setDeleting] = useState(false)
+  const [busy, setBusy] = useState(false)
+
+  const run = async (event, action, done) => {
+    event.preventDefault()
+    setBusy(true)
+    try { await action(); toast.success(done); setForm({ old: '', next: '' }) } catch (err) { toast.error(errorMessage(err)) }
+    setBusy(false)
+  }
+
+  return (
+    <>
+      <Card className="flex flex-wrap items-center justify-between gap-3">
+        <p>Signed in as <strong>{username}</strong></p>
+        <button type="button" className="btn-secondary" onClick={() => logout().catch(() => toast('You are signed out here. The server could not be reached, so this browser tells it on your next visit.'))}><LogOut className="h-4 w-4" aria-hidden="true" /> Sign out</button>
+      </Card>
+      <Card>
+        <h2 className="text-lg font-semibold">Change the password</h2>
+        <p className="mt-1 text-sm text-slate-700 dark:text-slate-300">This signs you out in every other browser.</p>
+        <form className="mt-3 space-y-3" onSubmit={(event) => run(event, () => changePassword(form.old, form.next), 'Password changed')}>
+          <input type="text" autoComplete="username" value={username} readOnly hidden />
+          <input type="password" autoComplete="current-password" className="input-field" aria-label="Current password" placeholder="Current password" value={form.old} onChange={(event) => setForm({ ...form, old: event.target.value })} />
+          <input type="password" autoComplete="new-password" className="input-field" aria-label="New password" placeholder="New password, at least 10 characters" value={form.next} onChange={(event) => setForm({ ...form, next: event.target.value })} />
+          <button type="submit" className="btn-primary" disabled={busy || !form.old || !form.next}>Change password</button>
+        </form>
+      </Card>
+      <Card>
+        <h2 className="text-lg font-semibold">Delete the account</h2>
+        <p className="mt-1 text-sm text-slate-700 dark:text-slate-300">This deletes your investigations, conversations, shared links and history for good.</p>
+        {deleting ? (
+          <form className="mt-3 space-y-3" onSubmit={(event) => run(event, () => deleteAccount(password), 'Account deleted')}>
+            <input type="password" autoComplete="current-password" className="input-field" aria-label="Password to confirm" placeholder="Your password" value={password} onChange={(event) => setPassword(event.target.value)} />
+            <div className="flex gap-4 text-sm">
+              <button type="submit" className="font-semibold text-red-700 disabled:opacity-50 dark:text-red-300" disabled={busy || !password}>Delete for good</button>
+              <button type="button" onClick={() => { setDeleting(false); setPassword('') }}>Keep</button>
+            </div>
+          </form>
+        ) : <button type="button" className="mt-3 text-sm font-medium underline" onClick={() => setDeleting(true)}>Delete my account</button>}
+      </Card>
+    </>
+  )
+}
+
+/** The address is used only to reset a forgotten password. */
+function RecoveryEmail() {
+  const [email, setEmail] = useState(null)
+  const [form, setForm] = useState({ email: '', password: '' })
+  const [notice, setNotice] = useState('')
+  const [error, setError] = useState('')
+  const [busy, setBusy] = useState(false)
+
+  useEffect(() => {
+    let active = true
+    accountService.email().then(({ data }) => active && setEmail(data.email || '')).catch((err) => active && setError(errorMessage(err)))
+    return () => { active = false }
+  }, [])
+
+  const run = async (event, action) => {
+    event.preventDefault()
+    setBusy(true)
+    setNotice('')
+    setError('')
+    try { setNotice(await action()); setForm({ email: '', password: '' }) } catch (err) { setError(errorMessage(err)) }
+    setBusy(false)
+  }
+  const add = async () => (await accountService.addEmail(form.password, form.email.trim())).data.detail
+  const remove = async () => { await accountService.removeEmail(form.password); setEmail(''); return 'The address was removed.' }
+
+  return (
+    <Card>
+      <h2 className="text-lg font-semibold">E-mail address for a forgotten password</h2>
+      <p className="mt-1 break-words text-sm text-slate-700 dark:text-slate-300">
+        {email ? <>Confirmed address: <strong>{email}</strong>. A new address replaces it once you confirm it.</> : 'Optional. Without a confirmed address, a forgotten password cannot be reset.'}
+      </p>
+      <form className="mt-3 space-y-3" onSubmit={(event) => run(event, add)}>
+        <input type="email" autoComplete="email" maxLength={254} className="input-field" aria-label="E-mail address" placeholder="E-mail address" value={form.email} onChange={(event) => setForm({ ...form, email: event.target.value })} />
+        <input type="password" autoComplete="current-password" className="input-field" aria-label="Your password for this change" placeholder="Your password" value={form.password} onChange={(event) => setForm({ ...form, password: event.target.value })} />
+        <div className="flex flex-wrap items-center gap-4 text-sm">
+          <button type="submit" className="btn-primary" disabled={busy || !form.email.trim() || !form.password}>Send a confirmation link</button>
+          {email && <button type="button" className="font-medium underline disabled:opacity-50" disabled={busy || !form.password} onClick={(event) => run(event, remove)}>Remove the address</button>}
+        </div>
+      </form>
+      {notice && <p role="status" className="mt-3 text-sm font-medium">{notice}</p>}
+      {error && <p role="alert" className="mt-3 text-sm text-red-700 dark:text-red-300">{error}</p>}
+    </Card>
+  )
+}
+
 export default function Profile() {
+  const features = useFeatures()
+  const { username } = useAuth()
+  if (!username) return <Workspace />
+  return (
+    <div className="mx-auto max-w-2xl space-y-6">
+      <h1 className="text-3xl font-bold">Your account</h1>
+      <Account />
+      {features?.password_reset && <RecoveryEmail />}
+    </div>
+  )
+}
+
+function Workspace() {
+  const features = useFeatures()
   const { name, rename, workspaceKey, openWorkspace } = useAuth()
   const [form, setForm] = useState(name)
   const [visible, setVisible] = useState(false)
@@ -27,8 +137,14 @@ export default function Profile() {
     <div className="mx-auto max-w-2xl space-y-6">
       <div>
         <h1 className="text-3xl font-bold">Your workspace</h1>
-        <p className="mt-2 text-slate-600 dark:text-slate-400">FactShield AI has no accounts or passwords. Your work belongs to a private key that this browser created.</p>
+        <p className="mt-2 text-slate-600 dark:text-slate-400">You do not need an account. Your work belongs to a private key that this browser created.</p>
       </div>
+      {features?.accounts && (
+        <Card className="flex flex-wrap items-center justify-between gap-3">
+          <p className="text-sm">With an account you can open your work in any browser.</p>
+          <span className="flex items-center gap-4 text-sm"><Link to="/login" className="font-semibold underline">Sign in</Link><Link to="/register" className="btn-primary">Create an account</Link></span>
+        </Card>
+      )}
       <Card>
         <h2 className="text-lg font-semibold">Display name</h2>
         <form className="mt-3 flex gap-2" onSubmit={(event) => { event.preventDefault(); rename(form.trim()); toast.success('Saved') }}>

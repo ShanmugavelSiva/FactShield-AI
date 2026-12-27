@@ -76,6 +76,7 @@ class ClaimInvestigation(BaseModel):
     explanation: str
     conflicting_evidence: bool = False
     evidence: list[EvidenceItem] = []
+    limitations: list[str] = []
     search_status: SearchStatus
     search_queries: list[str] = []
 

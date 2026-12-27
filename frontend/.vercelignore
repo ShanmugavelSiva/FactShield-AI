@@ -1,0 +1,8 @@
+# Never uploaded, also not by "vercel deploy" from this computer: the backend with its data, and local settings.
+/backend
+/dist
+/node_modules
+/src/test
+.env
+.env.*
+!.env.example

@@ -334,7 +334,7 @@ class ProviderErrorTests(unittest.TestCase):
         store = EvidenceStore()
         app.dependency_overrides[rag_router.get_ingestor] = lambda: FakeIngestor(pages)
         app.dependency_overrides[rag_router.get_retriever] = lambda: HybridRetriever(store)
-        app.dependency_overrides[rag_router.get_cases] = CaseStore
+        app.dependency_overrides[rag_router.get_cases] = lambda: CaseStore()
         providers = {"search_news": lambda query, limit: found(hit("one")), "generate_json": gemini}
         patcher = patch.dict(rag_router._providers, providers)
         patcher.start()

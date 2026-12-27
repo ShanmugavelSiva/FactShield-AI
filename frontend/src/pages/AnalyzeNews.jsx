@@ -276,9 +276,9 @@ export default function AnalyzeNews() {
         </div>
 
         {mode === 'text' ? (
-          <textarea className="input-field min-h-[200px] resize-y" placeholder="Paste a news article or factual claim here..." value={text} onChange={(event) => { setText(event.target.value); setResult(null); setFactCheck(null); setFactCheckError('') }} />
+          <textarea aria-label="Claim or article text" className="input-field min-h-[200px] resize-y" placeholder="Paste a news article or factual claim here..." value={text} onChange={(event) => { setText(event.target.value); setResult(null); setFactCheck(null); setFactCheckError('') }} />
         ) : (
-          <input type="url" className="input-field" placeholder="https://example.com/news-article" value={url} onChange={(event) => { setUrl(event.target.value); setResult(null); setFactCheck(null); setFactCheckError('') }} />
+          <input type="url" aria-label="Article link" className="input-field" placeholder="https://example.com/news-article" value={url} onChange={(event) => { setUrl(event.target.value); setResult(null); setFactCheck(null); setFactCheckError('') }} />
         )}
 
         <button onClick={handleAnalyze} disabled={loading} className="btn-primary mt-4 w-full py-3 sm:w-auto">

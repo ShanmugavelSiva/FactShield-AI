@@ -1,5 +1,7 @@
 # FactShield AI — Developer Guide
 
+> **Outdated.** This describes the earlier MongoDB version, which is not used. For the present app see [frontend/backend/DEPLOYMENT.md](../frontend/backend/DEPLOYMENT.md).
+
 ## Prerequisites
 
 - Node.js 18+

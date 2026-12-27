@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { useLocation, useNavigate } from 'react-router-dom'
+import { Link, useLocation, useNavigate } from 'react-router-dom'
 import clsx from 'clsx'
 import { FileText, Link as LinkIcon, Search } from 'lucide-react'
 import Card from '../components/common/Card'
@@ -15,6 +15,21 @@ const modes = [
 ]
 const examples = ['5G towers spread COVID-19.', 'இந்தியா 2026 ஆண்கள் டி20 உலகக் கோப்பையை வென்றது.']
 
+const stages = {
+  WAITING: 'Waiting for a free place',
+  READING_SUBMISSION: 'Reading the submitted article',
+  FINDING_CLAIMS: 'Finding the claims',
+  SEARCHING: 'Searching for reports',
+  READING_ARTICLES: 'Reading the articles that allow it',
+  ASSESSING: 'Comparing the evidence with each claim',
+}
+const POLL_MS = 2000
+const MAX_FAILED_POLLS = 15
+// Remembered for this tab, so that a reload or another page does not lose a running investigation.
+const JOB = 'factshield_job'
+const savedJob = () => { try { return sessionStorage.getItem(JOB) } catch { return null } }
+const saveJob = (id) => { try { if (id) sessionStorage.setItem(JOB, id); else sessionStorage.removeItem(JOB) } catch { /* not kept */ } }
+
 function isWebAddress(value) {
   try { return ['http:', 'https:'].includes(new URL(value).protocol) } catch { return false }
 }
@@ -25,7 +40,9 @@ export default function Investigate() {
   const [mode, setMode] = useState(state?.url ? 'url' : 'text')
   const [text, setText] = useState(() => String(state?.text || '').slice(0, MAX_CHARS))
   const [url, setUrl] = useState(() => String(state?.url || ''))
-  const [loading, setLoading] = useState(false)
+  const [job, setJob] = useState(() => (state?.text || state?.url ? null : savedJob()))
+  const [stage, setStage] = useState('WAITING')
+  const [loading, setLoading] = useState(!!job)
   const [seconds, setSeconds] = useState(0)
   const [error, setError] = useState('')
   const [invalid, setInvalid] = useState('')
@@ -36,6 +53,42 @@ export default function Investigate() {
     const timer = setInterval(() => setSeconds((value) => value + 1), 1000)
     return () => clearInterval(timer)
   }, [loading])
+
+  useEffect(() => {
+    if (!job) return undefined
+    let active = true
+    let timer
+    let failed = 0
+    const end = (message) => {
+      saveJob(null)
+      setJob(null)
+      setLoading(false)
+      setError(message)
+    }
+    const check = async () => {
+      try {
+        const { data } = await investigationService.job(job)
+        if (!active) return
+        failed = 0
+        setStage(data.stage)
+        if (data.status === 'DONE') {
+          saveJob(null)
+          navigate(`/investigations/${data.result_id}`, { replace: true })
+          return
+        }
+        if (data.status === 'FAILED') { end(data.error || 'The investigation failed. Please try again.'); return }
+      } catch (err) {
+        if (!active) return
+        failed += 1
+        // The investigation goes on without this page, so a short loss of connection is not its end.
+        const refused = [401, 403, 404].includes(err.response?.status)
+        if (refused || failed >= MAX_FAILED_POLLS) { end(errorMessage(err)); return }
+      }
+      timer = setTimeout(check, POLL_MS)
+    }
+    check()
+    return () => { active = false; clearTimeout(timer) }
+  }, [job, navigate])
 
   const submit = async (event) => {
     event.preventDefault()
@@ -48,8 +101,10 @@ export default function Investigate() {
     if (problem) return
     setLoading(true)
     try {
-      const { data } = await investigationService.create({ [mode]: value })
-      navigate(`/investigations/${data.id}`, { state: { item: data } })
+      const { data } = await investigationService.start({ [mode]: value })
+      saveJob(data.id)
+      setStage(data.stage)
+      setJob(data.id)
     } catch (err) {
       setError(errorMessage(err, 'The investigation failed. Please try again.'))
       setLoading(false)
@@ -111,7 +166,7 @@ export default function Investigate() {
       {loading && (
         <Card role="status">
           <p className="flex items-center gap-3 font-medium"><LoadingSpinner size="sm" /> Investigating… {seconds}s</p>
-          <p className="mt-2 text-sm text-slate-600 dark:text-slate-400">Finding reports, reading the articles that allow it and comparing them with each claim. This can take a few minutes. Keep this page open.</p>
+          <p className="mt-2 text-sm text-slate-600 dark:text-slate-400">{stages[stage] || 'Working'}. This can take a few minutes. You can leave this page: the result will be in <Link to="/investigations" className="font-medium underline">My investigations</Link>.</p>
         </Card>
       )}
       {error && <ErrorNotice title="The investigation could not be completed">{error}</ErrorNotice>}

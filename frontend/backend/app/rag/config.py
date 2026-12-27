@@ -24,6 +24,8 @@ def data_dir() -> Path:
 class SearchSettings:
     # Passages taken from each ranking before they are combined.
     candidates: int = 30
+    # Passages that the optional cross-encoder reads for each question.
+    rerank_candidates: int = 20
     # Standard RRF constant: a higher value makes the top ranks matter less.
     rrf_k: int = 60
     semantic_weight: float = 1.0
@@ -66,6 +68,17 @@ class CaseLimits:
     max_per_owner: int = 200
     max_questions: int = 50
     share_seconds: float = 30 * 86_400
+
+
+@dataclass(frozen=True)
+class JobLimits:
+    # A job whose worker has not reported for this long is taken over.
+    lease_seconds: float = 60
+    # Each start uses news searches again, so an interrupted job is continued only once.
+    attempts: int = 2
+    per_owner: int = 3
+    everyone: int = 30
+    keep_seconds: float = 86_400
 
 
 @dataclass(frozen=True)

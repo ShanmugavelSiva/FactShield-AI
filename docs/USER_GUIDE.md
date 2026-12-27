@@ -1,5 +1,7 @@
 # FactShield AI — User Guide
 
+> **Outdated.** This describes the earlier MongoDB version, which is not used. For the present app see [README.md](../README.md).
+
 ## Getting Started
 
 1. **Register** — Create a free account at `/register`

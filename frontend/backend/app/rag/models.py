@@ -124,6 +124,7 @@ class RankedChunk(BaseModel):
     keyword_score: float | None = None
     semantic_rank: int | None = None
     semantic_score: float | None = None
+    rerank_score: float | None = None
     # Other articles that contain the same passage, so copies are not counted as confirmation.
     also_in: list[str] = []
 
@@ -147,6 +148,8 @@ class SearchResponse(BaseModel):
     results: list[RankedChunk]
     keyword_search: ComponentStatus
     semantic_search: ComponentStatus
+    # None if the optional cross-encoder is not switched on.
+    reranking: ComponentStatus | None = None
     note: str = "Results are ordered by relevance. Relevance does not show that a claim is true."
 
 
@@ -201,6 +204,8 @@ class SourceReport(BaseModel):
     failure_reason: FailureReason | None = None
     # Shows whether the stored article is still the text that was assessed.
     content_hash: str | None = None
+    # The earlier source whose text this one largely repeats, for example the same agency report.
+    same_text_as: str | None = None
 
 
 class AssessmentStatus(str, Enum):
@@ -213,6 +218,19 @@ class AssessmentStatus(str, Enum):
     INVALID_ANSWER = "INVALID_ANSWER"
 
 
+class PublisherCheck(BaseModel):
+    """Do enough separate publishers settle the claim, each with an article that was read in full?"""
+
+    required: int
+    passed: bool
+    # One name for each separate publisher whose full article has a sentence behind the verdict.
+    full_articles: list[str] = []
+    # Sources behind the verdict that do not count, because only their headline is known.
+    headline_only: list[str] = []
+    # Always this. Two names or two sites can belong to one company, and nothing here can check that.
+    ownership: str = "NOT_VERIFIED"
+
+
 class ClaimReport(BaseModel):
     id: str
     text: str
@@ -223,6 +241,10 @@ class ClaimReport(BaseModel):
     conflicting_evidence: bool = False
     evidence: list[CitedEvidence] = []
     limitations: list[str] = []
+    # Publishers with different texts behind the verdict. Whether they share an owner or an agency is not known.
+    publishers: int = 0
+    # None if the claim was not settled, and in reports saved before this check existed.
+    publisher_check: PublisherCheck | None = None
     search_status: SearchStatus
     search_queries: list[str] = []
 
@@ -234,6 +256,8 @@ class InvestigationReport(BaseModel):
     sources: list[SourceReport]
     # None if there was no article text to search.
     semantic_search: ComponentStatus | None = None
+    # Claims the AI proposed that could not be matched with the submitted text, so nobody checked them.
+    skipped_claims: list[str] = []
     checked_at: str
     note: str = (
         "AI-assisted preliminary assessment. Quotes are copied from the sources by code, but choosing "
@@ -445,6 +469,49 @@ class Radar(BaseModel):
 class ShareLink(BaseModel):
     token: str
     expires_at: str
+
+
+class JobStatus(str, Enum):
+    QUEUED = "QUEUED"
+    RUNNING = "RUNNING"
+    DONE = "DONE"
+    FAILED = "FAILED"
+
+
+class JobStage(str, Enum):
+    WAITING = "WAITING"
+    READING_SUBMISSION = "READING_SUBMISSION"
+    FINDING_CLAIMS = "FINDING_CLAIMS"
+    SEARCHING = "SEARCHING"
+    READING_ARTICLES = "READING_ARTICLES"
+    ASSESSING = "ASSESSING"
+
+
+class Job(BaseModel):
+    """An investigation that runs in the background."""
+
+    id: str
+    created_at: str
+    status: JobStatus
+    stage: JobStage
+    # The investigation, once the job is DONE.
+    result_id: str | None = None
+    error: str | None = None
+
+
+class SharedComparison(BaseModel):
+    """The public view of a comparison: everything but its id in the workspace."""
+
+    created_at: str
+    title: str
+    status: ComparisonStatus
+    explanation: str
+    same_event: bool | None = None
+    a: SourceReport
+    b: SourceReport
+    points: list[ComparisonPoint] = []
+    entities: list[NamedEntity] = []
+    limitations: list[str] = []
 
 
 class SharedReport(BaseModel):

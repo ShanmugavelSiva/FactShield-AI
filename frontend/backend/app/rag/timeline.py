@@ -7,7 +7,7 @@ from datetime import date, datetime, timezone
 
 from app.rag.models import CitedEvidence, SourceReport, Timeline, TimelineEntry, TimelineKind
 
-_MONTHS = {
+MONTHS = {
     name: number for number, names in enumerate((
         ("january", "jan", "ஜனவரி"), ("february", "feb", "பிப்ரவரி"), ("march", "mar", "மார்ச்"),
         ("april", "apr", "ஏப்ரல்"), ("may", "மே"), ("june", "jun", "ஜூன்"), ("july", "jul", "ஜூலை"),
@@ -15,7 +15,7 @@ _MONTHS = {
         ("november", "nov", "நவம்பர்"), ("december", "dec", "டிசம்பர்"),
     ), start=1) for name in names
 }
-_MONTH = "|".join(sorted(_MONTHS, key=len, reverse=True))
+_MONTH = "|".join(sorted(MONTHS, key=len, reverse=True))
 _DATES = (
     re.compile(rf"(?<!\d)(?P<d>\d{{1,2}})(?:st|nd|rd|th)?\s+(?P<m>{_MONTH})\.?,?\s+(?P<y>\d{{4}})(?!\d)", re.IGNORECASE),
     re.compile(rf"(?<!\w)(?P<m>{_MONTH})\.?\s+(?P<d>\d{{1,2}})(?:st|nd|rd|th)?,?\s+(?P<y>\d{{4}})(?!\d)", re.IGNORECASE),
@@ -30,7 +30,7 @@ def dates_in(text: str) -> list[str]:
         for match in pattern.finditer(text):
             month = match["m"].lower()
             try:
-                day = date(int(match["y"]), _MONTHS.get(month) or int(month), int(match["d"]))
+                day = date(int(match["y"]), MONTHS.get(month) or int(month), int(match["d"]))
             except ValueError:
                 continue
             if 1800 <= day.year <= datetime.now(timezone.utc).year + 50:

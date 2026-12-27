@@ -7,6 +7,7 @@ import LoadingSpinner from '../components/common/LoadingSpinner'
 import { CardSkeleton } from '../components/common/Skeleton'
 import EvidenceQuote, { PublisherLink } from '../components/investigation/Evidence'
 import { extraction, formatDate } from '../components/investigation/format'
+import SharePanel from '../components/investigation/SharePanel'
 import { comparisonService } from '../services'
 import { errorMessage } from '../services/api'
 
@@ -41,7 +42,7 @@ function Side({ label, items }) {
   )
 }
 
-function Result({ result }) {
+export function ComparisonResult({ result }) {
   const names = { both: result.entities.filter((item) => item.in_a && item.in_b), a: result.entities.filter((item) => !item.in_b), b: result.entities.filter((item) => !item.in_a) }
   return (
     <div className="space-y-6">
@@ -129,7 +130,7 @@ export default function Compare() {
         <h1 className="text-3xl font-bold">Compare two articles</h1>
         <p className="mt-2 text-slate-600 dark:text-slate-400">See what both report, where they contradict each other and what one leaves out.</p>
       </div>
-      <Card>
+      <Card className="print:hidden">
         <form onSubmit={submit} noValidate className="grid gap-4 sm:grid-cols-2">
           {['a', 'b'].map((side) => (
             <div key={side}>
@@ -143,7 +144,8 @@ export default function Compare() {
       {loading && <Card role="status" className="flex items-center gap-3 text-sm"><LoadingSpinner size="sm" /> Reading and comparing both articles. This can take a minute.</Card>}
       {error && <ErrorNotice>{error}</ErrorNotice>}
       {id && !result && !error && !loading && <CardSkeleton />}
-      {result && <Result result={result} />}
+      {result && <SharePanel key={result.id} id={result.id} kind="comparison" />}
+      {result && <ComparisonResult result={result} />}
       {!id && !result && !loading && <p className="text-sm text-slate-600 dark:text-slate-400">You can also select two sources inside an <Link to="/investigations" className="font-medium underline">investigation</Link>.</p>}
     </div>
   )

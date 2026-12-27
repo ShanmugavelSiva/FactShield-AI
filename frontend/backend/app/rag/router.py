@@ -13,6 +13,7 @@ from typing import Callable
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 
+from app.database import shared_database
 from app.limits import limit
 from app.rag.assessment import GeminiError
 from app.rag.cases import CaseStore, ConversationFull, new_id
@@ -20,22 +21,25 @@ from app.rag.compare import compare_articles
 from app.rag.config import data_dir, radar_enabled
 from app.rag.followup import UnusableAnswer, answer_question, collect_records, suggest_questions
 from app.rag.ingest import ArticleIngestor, IngestBusy
+from app.rag.jobs import JobProgress, JobRunner, JobStore, QueueFull
 from app.rag.models import (
     Article, ArticleRequest, ArticleSummary, AssessmentStatus, CaseSummary, Comparison, ComparisonRequest, Exchange,
-    ExtractionStatus, FailureReason, InvestigationRequest, MlSignal, QuestionRequest, Radar, Reference, ReferenceKind,
-    SavedInvestigation, SearchRequest, SearchResponse, SharedReport, ShareLink, Submission,
+    ExtractionStatus, FailureReason, InvestigationReport, InvestigationRequest, Job, JobStage, MlSignal, QuestionRequest, Radar, Reference, ReferenceKind,
+    SavedInvestigation, SearchRequest, SearchResponse, SharedComparison, SharedReport, ShareLink, Submission,
 )
-from app.rag.report import to_markdown
+from app.rag.report import comparison_to_markdown, to_markdown
 from app.rag.retriever import HybridRetriever
 from app.rag.service import Investigator
 from app.rag.store import EvidenceStore
 from app.rag.timeline import build_timeline
+from app.verify import NotAssessed, Verification, from_articles
 from app.workspace import require_workspace
 
 PREVIEW_CHARS = 300
 MAX_CLAIM_TEXT = 8000
 router = APIRouter(prefix="/evidence/v2", tags=["evidence-v2"])
 _NOT_FOUND = "This investigation does not exist in your workspace."
+_NO_COMPARISON = "This comparison does not exist in your workspace."
 _BAD_URL = {FailureReason.INVALID_URL, FailureReason.UNSAFE_URL, FailureReason.DNS_FAILED}
 # Each investigation holds several articles in memory, so only a few run at the same time.
 _running = threading.BoundedSemaphore(2)
@@ -58,7 +62,7 @@ def _ask_gemini(prompt: str) -> object:
     except HTTPException as error:
         if error.status_code == 503:  # no API key
             raise
-        code = getattr(error.__cause__, "code", None)
+        code = 504 if error.status_code == 504 else getattr(error.__cause__, "code", None)
         status = {
             429: AssessmentStatus.GEMINI_RATE_LIMITED, 500: AssessmentStatus.GEMINI_UNAVAILABLE,
             503: AssessmentStatus.GEMINI_UNAVAILABLE, 504: AssessmentStatus.GEMINI_UNAVAILABLE,
@@ -85,7 +89,7 @@ def get_retriever() -> HybridRetriever:
 
 @lru_cache(maxsize=1)
 def get_cases() -> CaseStore:
-    return CaseStore(data_dir() / "cases.db")
+    return CaseStore(shared_database() or data_dir() / "cases.db")
 
 
 def get_investigator(
@@ -177,18 +181,45 @@ def investigate_with_articles(
             status_code=503, detail="Other investigations are running. Try again in a minute.", headers={"Retry-After": "60"}
         )
     try:
-        article = _ingest(ingestor, request.url) if request.url else None
-        if article and article.extraction_status is not ExtractionStatus.FULL_ARTICLE:
-            raise HTTPException(status_code=422, detail=_unreadable(article))
-        full_text = "\n".join(filter(None, [article.title, article.article_text])) if article else request.text
-        text = full_text[:MAX_CLAIM_TEXT]
-        try:
-            report = investigator.investigate(text, article)
-        except GeminiError as error:
-            # Without extracted claims there is nothing to report, and no verdict is invented.
-            raise _gemini_http_error(error, "No claim was checked.") from error
+        case = _run_investigation(request, investigator, ingestor)
     finally:
         _running.release()
+    cases.save(owner, case)
+    return case
+
+
+def verify_with_articles(claim: str) -> Verification:
+    """The same pipeline for POST /verify. The result is not saved as an investigation."""
+    if not _running.acquire(blocking=False):
+        raise HTTPException(
+            status_code=503, detail="Other investigations are running. Try again in a minute.", headers={"Retry-After": "60"}
+        )
+    try:
+        return from_articles(claim, get_investigator(get_ingestor(), get_retriever()).investigate(claim))
+    except GeminiError as error:
+        raise _gemini_http_error(error, "No claim was checked.") from error
+    except NotAssessed as error:
+        raise HTTPException(status_code=502, detail=f"The claim was not assessed. {error}") from error
+    finally:
+        _running.release()
+
+
+def _run_investigation(
+    request: InvestigationRequest, investigator: Investigator, ingestor: ArticleIngestor,
+    progress: Callable[[JobStage], None] = lambda stage: None,
+) -> SavedInvestigation:
+    if request.url:
+        progress(JobStage.READING_SUBMISSION)
+    article = _ingest(ingestor, request.url) if request.url else None
+    if article and article.extraction_status is not ExtractionStatus.FULL_ARTICLE:
+        raise HTTPException(status_code=422, detail=_unreadable(article))
+    full_text = "\n".join(filter(None, [article.title, article.article_text])) if article else request.text
+    text = full_text[:MAX_CLAIM_TEXT]
+    try:
+        report = investigator.investigate(text, article, progress)
+    except GeminiError as error:
+        # Without extracted claims there is nothing to report, and no verdict is invented.
+        raise _gemini_http_error(error, "No claim was checked.") from error
     title = (article.title if article else None) or " ".join(text.split())
     case = SavedInvestigation(
         id=new_id("inv"), created_at=datetime.now(timezone.utc).isoformat(),
@@ -203,8 +234,42 @@ def investigate_with_articles(
         timeline=build_timeline(report.sources, [item for claim in report.claims for item in claim.evidence]),
     )
     case.suggested_questions = suggest_questions(case)
-    cases.save(owner, case)
     return case
+
+
+@lru_cache(maxsize=1)
+def get_runner() -> JobRunner:
+    def investigate(request: InvestigationRequest, progress: JobProgress) -> SavedInvestigation:
+        ingestor = get_ingestor()
+        # The same as in the direct endpoint, but each Gemini request is recorded with the job.
+        investigator = Investigator(
+            _providers["search_news"], lambda prompt: progress.ask(prompt, _ask_gemini), ingestor, get_retriever()
+        )
+        return _run_investigation(request, investigator, ingestor, progress)
+
+    return JobRunner(JobStore(get_cases()), investigate, _running)
+
+
+@router.post("/jobs", response_model=Job, status_code=202, dependencies=[Depends(limit("investigate", 20, 100))])
+def start_job(request: InvestigationRequest, owner: str = Depends(require_workspace), runner: JobRunner = Depends(get_runner)):
+    """Start the same investigation in the background. The reply comes at once, and the job survives a restart."""
+    try:
+        return runner.submit(owner, request)
+    except QueueFull as error:
+        raise HTTPException(
+            status_code=429 if error.own else 503,
+            detail="Your earlier investigations are still running. Please wait for them." if error.own
+            else "Many investigations are waiting. Try again in a few minutes.", headers={"Retry-After": "120"},
+        ) from error
+
+
+@router.get("/jobs/{job_id}", response_model=Job)
+def get_job(job_id: str, owner: str = Depends(require_workspace), runner: JobRunner = Depends(get_runner)):
+    """How far a job is. When it is DONE, result_id names the investigation. Kept for a day."""
+    job = runner.jobs.get(owner, job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="This job does not exist in your workspace, or it ended long ago.")
+    return job
 
 
 def _unreadable(article: Article) -> str:
@@ -246,9 +311,13 @@ def delete_case(case_id: str, owner: str = Depends(require_workspace), cases: Ca
 @router.get("/investigations/{case_id}/report", response_class=Response)
 def download_report(case_id: str, owner: str = Depends(require_workspace), cases: CaseStore = Depends(get_cases)):
     """The investigation as a Markdown file."""
+    return _markdown_file(to_markdown(_investigation(cases, owner, case_id)), "factshield-report.md")
+
+
+def _markdown_file(text: str, name: str) -> Response:
     return Response(
-        to_markdown(_investigation(cases, owner, case_id)), media_type="text/markdown; charset=utf-8",
-        headers={"Content-Disposition": 'attachment; filename="factshield-report.md"', "X-Content-Type-Options": "nosniff"},
+        text, media_type="text/markdown; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="{name}"', "X-Content-Type-Options": "nosniff"},
     )
 
 
@@ -331,8 +400,14 @@ def compare(
 def get_comparison(case_id: str, owner: str = Depends(require_workspace), cases: CaseStore = Depends(get_cases)):
     result = cases.comparison(owner, case_id)
     if result is None:
-        raise HTTPException(status_code=404, detail="This comparison does not exist in your workspace.")
+        raise HTTPException(status_code=404, detail=_NO_COMPARISON)
     return result
+
+
+@router.get("/comparisons/{case_id}/report", response_class=Response)
+def download_comparison(case_id: str, owner: str = Depends(require_workspace), cases: CaseStore = Depends(get_cases)):
+    """The comparison as a Markdown file."""
+    return _markdown_file(comparison_to_markdown(get_comparison(case_id, owner, cases)), "factshield-comparison.md")
 
 
 # Latest fact-checks (optional)
@@ -379,10 +454,37 @@ def stop_sharing(case_id: str, owner: str = Depends(require_workspace), cases: C
 
 @router.get("/shared/{token}", response_model=SharedReport, dependencies=[Depends(limit("shared", 200, 5000))])
 def shared_report(token: str, response: Response, cases: CaseStore = Depends(get_cases)):
-    """A report that its owner chose to share. This is the only endpoint without a workspace."""
+    """A report that its owner chose to share. Only this endpoint and the next need no workspace."""
     case = cases.shared(token)
     if case is None:
         raise HTTPException(status_code=404, detail="This link does not exist or has expired.")
     response.headers["X-Robots-Tag"] = "noindex"
     response.headers["Cache-Control"] = "no-store"
     return SharedReport(**case.model_dump(include=set(SharedReport.model_fields)))
+
+
+@router.post("/comparisons/{case_id}/share", response_model=ShareLink)
+def share_comparison(case_id: str, owner: str = Depends(require_workspace), cases: CaseStore = Depends(get_cases)):
+    """Create a public link to a comparison. It replaces an earlier one and expires by itself."""
+    link = cases.share(owner, case_id, "comparison")
+    if link is None:
+        raise HTTPException(status_code=404, detail=_NO_COMPARISON)
+    return link
+
+
+@router.delete("/comparisons/{case_id}/share", status_code=204)
+def stop_sharing_comparison(case_id: str, owner: str = Depends(require_workspace), cases: CaseStore = Depends(get_cases)):
+    get_comparison(case_id, owner, cases)
+    cases.unshare(owner, case_id)
+
+
+@router.get(
+    "/shared/comparisons/{token}", response_model=SharedComparison, dependencies=[Depends(limit("shared", 200, 5000))]
+)
+def shared_comparison(token: str, response: Response, cases: CaseStore = Depends(get_cases)):
+    result = cases.shared_comparison(token)
+    if result is None:
+        raise HTTPException(status_code=404, detail="This link does not exist or has expired.")
+    response.headers["X-Robots-Tag"] = "noindex"
+    response.headers["Cache-Control"] = "no-store"
+    return SharedComparison(**result.model_dump(exclude={"id"}))

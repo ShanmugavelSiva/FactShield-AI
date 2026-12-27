@@ -4,6 +4,8 @@
 # Python virtual environments
 .venv/
 **/venv/
+.venv*/
+frontend/backend/.venv313/
 
 # Python cache
 __pycache__/

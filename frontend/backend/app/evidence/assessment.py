@@ -11,9 +11,11 @@ from __future__ import annotations
 import json
 import re
 import string
+import unicodedata
 from typing import Any
 
 from app.evidence.claims import GenerateJson, normalize_for_match, split_sentences
+from app.evidence.language import comparable
 from app.evidence.models import (
     EvidenceItem,
     EvidenceSource,
@@ -27,10 +29,20 @@ _EDGE_PUNCTUATION = string.punctuation + "…।。"
 # Wording that reports an expectation or plan instead of an event, in English and Tamil.
 # "May" is skipped where it is the month, and "may not"-style denials are left alone.
 _FORECAST = re.compile(
-    r"\b(?:expect(?:s|ed)?|likely|set|poised|tipped|projected|predicted|plans?|planning) to\b"
+    r"\b(?:expect(?:s|ed)?|likely|set|poised|tipped|projected|predicted|plans?|planning|aims?|intends?|hopes?|scheduled|slated) to\b"
+    r"|\b(?:is|are|was|were|been) (?:planned|scheduled|slated)\b|\bwill take (?:about |around |up to )?\w+[ -](?:minutes?|hours?|days?|weeks?|months?|years?)\b"
     r"|\b(?:forecasts?|predicts?|predictions?)\b|\b(?:might|could)\b(?! not\b)"
     r"|(?<!\bin )(?<!\bon )(?<!\bby )(?<!\bof )(?<!\bsince )(?<!\buntil )(?<!\blast )(?<!\d )\bmay\b(?! (?:not\b|\d))"
     r"|எதிர்பார்க்க|எதிர்பார்ப்பு|கணிப்பு|வாய்ப்புள்ள|வாய்ப்பு உள்ள"
+    # "Is planned", but not "landed as planned" (திட்டமிட்டபடி).
+    r"|திட்டமிடப்பட்டுள்ள|திட்டமிடப்பட்டிருந்த|திட்டமிட்டுள்ள|திட்டமிட்டிருந்த|திட்டமிட்டு வரு"
+    # "Is to be launched": an infinitive with உள்ள. "Has landed" (இறங்கி உள்ளது) is not one.
+    r"|(?:பட|பெற|(?<!மொ)த்த|க்க|ங்க|ற்க|ல்ல|ட்ட|ப்ப|(?<!\S)வர)(?:வுள்ள| உள்ள)(?=து|ன|ார்|\s|$)"
+    r"|(?:பட|பெற|க்க|ங்க|ற்க|(?<!\S)வர) இருக்கி(?:றது|றார்|ன்றன)"
+    # "Will be opened" and "may rain". In the middle of a sentence the first form often only describes something.
+    r"|ப்படும்(?=\s+(?:என்று|என|என்றும்)(?:\s|$)|[.!\"'\s]*$)|க்கூடும்"
+    # "Takes 40 days" is an estimate, "took 40 days" is not.
+    r"|(?:நாட்கள்|நாள்கள்|வாரங்கள்|மாதங்கள்|ஆண்டுகள்|மணி நேரம்|நிமிடங்கள்) (?:வரை )?(?:ஆகும்|பிடிக்கும்|தேவைப்படும்|எடுக்கும்)"
 )
 _FUTURE = re.compile(r"\b(?:will|going to)\b")
 UNSETTLED_EXPLANATION = (
@@ -106,7 +118,8 @@ def _match_passage(quote: str, source: EvidenceSource) -> tuple[str, bool] | Non
 
 
 def is_forecast(text: str) -> bool:
-    return bool(_FORECAST.search(normalize_for_match(text)))
+    # Pages encode the same Tamil letter in more than one way.
+    return bool(_FORECAST.search(unicodedata.normalize("NFC", normalize_for_match(text))))
 
 
 def is_about_the_future(claim: str) -> bool:
@@ -140,18 +153,77 @@ def _verified_evidence(
     return verified
 
 
+def hold_back_other_languages(claim: str, evidence: list[EvidenceItem]) -> tuple[list[EvidenceItem], list[str]]:
+    """Let no sentence decide a claim that is written in another language.
+
+    Only the AI has read what it means. It becomes context, and its source is returned. It is kept only
+    where it speaks against comparable evidence: then the verdict becomes less certain, not more.
+    """
+    deciding = [item for item in evidence if item.stance is not Stance.CONTEXT]
+    foreign = [item for item in deciding if not comparable(claim, item.quote)]
+    checked = {item.stance for item in deciding if not any(item is other for other in foreign)}
+    held: list[str] = []
+    for item in foreign:
+        held.append(item.source_id)
+        if not checked - {item.stance}:
+            item.stance = Stance.CONTEXT
+    return evidence, list(dict.fromkeys(held))
+
+
+def explain_other_language(held: list[str]) -> str:
+    return (
+        f"The AI chose only sentences in another language than the claim: {' '.join(f'[{key}]' for key in held)}. "
+        "What they mean could not be checked independently, so the claim is not settled. Read them, or look for reports in the language of the claim."
+    )
+
+
 def resolve_assessment(
     raw: dict | None, sources: dict[str, EvidenceSource], claim: str
 ) -> Assessment:
     """Turn one untrusted proposal into (verdict, explanation, evidence, conflicting)."""
+    return resolve_with_notes(raw, sources, claim)[:4]
+
+
+def resolve_with_notes(
+    raw: dict | None, sources: dict[str, EvidenceSource], claim: str
+) -> tuple[Verdict, str, list[EvidenceItem], bool, list[str]]:
+    """The rules for full articles, applied to headlines and snippets. Also returns the limitations."""
     if not raw:
-        return (
-            Verdict.UNVERIFIED,
-            "No usable assessment was produced for this claim. Review the sources manually.",
-            [],
-            False,
-        )
-    return decide_verdict(raw.get("verdict"), _verified_evidence(raw.get("evidence"), sources, claim))
+        return Verdict.UNVERIFIED, "No usable assessment was produced for this claim. Review the sources manually.", [], False, []
+    # Imported here, because those rules use this module. They need no model and no article search.
+    from app.rag.assessment import UNSETTLED, judge
+    from app.rag.models import EvidenceKind, ExtractionStatus, NumberedSentence, SourceReport
+
+    reports = {
+        key: SourceReport(
+            source_id=key, article_id=key, title=source.title, publisher=source.publisher, url=source.url,
+            publication_date=source.published_at, extraction_status=ExtractionStatus.HEADLINE_ONLY,
+        ) for key, source in sources.items()
+    }
+    ids: dict[tuple[str, str], str] = {}
+    numbered: dict[str, NumberedSentence] = {}
+
+    def number(source_id: str, text: str) -> str:
+        key = ids.setdefault((source_id, " ".join(_words(text))), f"{source_id}-{len(ids) + 1}")
+        numbered.setdefault(key, NumberedSentence(evidence_id=key, source_id=source_id, kind=EvidenceKind.ARTICLE_SENTENCE, text=text))
+        return key
+
+    proposed = [
+        {"id": number(item.source_id, item.quote), "stance": item.stance.value}
+        for item in _verified_evidence(raw.get("evidence"), sources, claim)
+    ]
+    # What the AI left out is checked too.
+    for key, source in sources.items():
+        for passage in [source.title.removesuffix(f" - {source.publisher}"), *split_sentences(source.snippet)]:
+            if len(_words(passage)) >= MIN_QUOTE_WORDS:
+                number(key, passage)
+    verdict, explanation, cited, conflicting, notes, _, _ = judge(
+        {"verdict": raw.get("verdict"), "evidence": proposed}, numbered, reports, claim
+    )
+    evidence = [EvidenceItem(source_id=item.source_id, stance=item.stance, quote=item.quote) for item in cited]
+    # Nothing here was read in full, so the notes that count full articles say too much.
+    notes = [note for note in notes if "with a full article" not in note]
+    return verdict, UNSETTLED_EXPLANATION if explanation == UNSETTLED else explanation, evidence, conflicting, notes
 
 
 def decide_verdict(

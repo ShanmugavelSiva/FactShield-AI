@@ -13,8 +13,9 @@ from app.rag.chunker import chunk_article
 from app.rag.config import SearchSettings, data_dir
 from app.rag.embeddings import Embedder, OllamaEmbedder, ProviderUnavailable
 from app.rag.models import Article, Chunk, ComponentStatus, RankedChunk, SearchResponse
+from app.rag.reranker import OnnxReranker, Reranker
 from app.rag.store import EvidenceStore, keyword_coverage
-from app.rag.vector_store import ChromaIndex
+from app.rag.vector_store import ChromaIndex, SqliteIndex, open_vector_index
 
 Ranking = list[tuple[str, float]]
 
@@ -31,19 +32,21 @@ def reciprocal_rank_fusion(rankings: list[tuple[Ranking, float]], k: int = 60) -
 class HybridRetriever:
     def __init__(
         self, store: EvidenceStore, embedder: Embedder | None = None,
-        open_index: Callable[[], ChromaIndex] | None = None, settings: SearchSettings = SearchSettings(),
+        open_index: Callable[[], ChromaIndex | SqliteIndex] | None = None, settings: SearchSettings = SearchSettings(),
+        reranker: Reranker | None = None,
     ):
+        self._reranker = reranker
         self._store, self._embedder, self._open_index, self._settings = store, embedder, open_index, settings
-        self._index: ChromaIndex | None = None
+        self._index: ChromaIndex | SqliteIndex | None = None
         self._lock = threading.Lock()
         store.on_delete = self._forget
 
     @classmethod
     def from_environment(cls, store: EvidenceStore) -> "HybridRetriever":
         embedder = OllamaEmbedder.from_environment()
-        return cls(store, embedder, lambda: ChromaIndex(data_dir() / "chroma", embedder.model))
+        return cls(store, embedder, lambda: open_vector_index(data_dir(), embedder.model), reranker=OnnxReranker.from_environment())
 
-    def _vectors(self) -> ChromaIndex:
+    def _vectors(self) -> ChromaIndex | SqliteIndex:
         if self._embedder is None or self._open_index is None:
             raise ProviderUnavailable("Semantic search is not configured")
         if self._index is None:
@@ -87,7 +90,9 @@ class HybridRetriever:
     def search(
         self, query: str, limit: int = 8, article_ids: list[str] | None = None, publisher: str | None = None
     ) -> SearchResponse:
-        settings = self._settings
+        settings, wanted = self._settings, limit
+        if self._reranker:
+            limit = max(limit, settings.rerank_candidates)
         count = max(settings.candidates, limit)
         keyword = self._store.keyword_search(query, count, article_ids, publisher)
         semantic: Ranking = []
@@ -130,9 +135,22 @@ class HybridRetriever:
                 chunk=chunk, rrf_score=score, keyword_rank=keyword_rank, keyword_score=keyword_score,
                 semantic_rank=semantic_rank, semantic_score=semantic_score,
             )
+        found, reranking = self._rerank(query, list(results.values()))
         return SearchResponse(
-            query=query, results=list(results.values()), keyword_search=ComponentStatus.OK, semantic_search=status
+            query=query, results=found[:wanted], keyword_search=ComponentStatus.OK, semantic_search=status, reranking=reranking
         )
+
+    def _rerank(self, query: str, found: list[RankedChunk]) -> tuple[list[RankedChunk], ComponentStatus | None]:
+        """Order the passages by the cross-encoder. Without one, or if it fails, keep the order of rank fusion."""
+        if self._reranker is None:
+            return found, None
+        try:
+            for item, score in zip(found, self._reranker.score(query, [item.chunk.chunk_text for item in found]), strict=True):
+                item.rerank_score = score
+        except ProviderUnavailable as error:
+            print(f"Reranking unavailable: {error}")
+            return found, ComponentStatus.UNAVAILABLE
+        return sorted(found, key=lambda item: -item.rerank_score), ComponentStatus.OK
 
 
 def _document(chunk: Chunk) -> str:

@@ -1,0 +1,39 @@
+# A separate Render service for the Preview, next to the one that serves the current website. Nothing here is secret:
+# values with "sync: false" are asked for in the Render dashboard. See DEPLOYMENT.md, "Vercel without a domain".
+services:
+  - type: web
+    name: factshield-api-preview
+    runtime: python
+    plan: free
+    region: singapore
+    branch: phase-2-hybrid-rag
+    rootDir: frontend/backend
+    autoDeployTrigger: "off"
+    buildCommand: pip install -r requirements-postgres.txt
+    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT --workers 1
+    healthCheckPath: /health
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.13.15"
+      - key: FACTSHIELD_PRODUCTION
+        value: "true"
+      - key: FACTSHIELD_RAG_ENABLED
+        value: "true"
+      - key: WEB_CONCURRENCY
+        value: "1"
+      - key: FACTSHIELD_ADMIN_KEY
+        generateValue: true
+      - key: FACTSHIELD_PROXY_SECRET
+        generateValue: true
+      - key: DATABASE_URL
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: FACTSHIELD_ALLOWED_ORIGINS
+        sync: false
+      - key: FACTSHIELD_PAGE_URL
+        sync: false
+      - key: FACTSHIELD_BREVO_API_KEY
+        sync: false
+      - key: FACTSHIELD_MAIL_FROM
+        sync: false

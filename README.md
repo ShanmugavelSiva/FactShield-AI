@@ -16,11 +16,14 @@ news reports about each one, and shows the exact sentences that support or contr
 
 - [Run it locally, settings and hosting](frontend/backend/DEPLOYMENT.md)
 - [How the evidence pipeline works](frontend/backend/app/rag/README.md)
+- [API overview](frontend/backend/API.md)
+
+The files in `docs/` describe the earlier MongoDB version.
 
 ## Limits
 
 Verdicts are AI-assisted and preliminary. Quotes are copied from the sources by code, but choosing and
-interpreting them is automated. The style classifier only looks at writing style. It does not know
+interpreting them is automated. A source in another language than the claim is shown but settles nothing. The style classifier only looks at writing style. It does not know
 whether something is true, and it never affects a verdict.
 
 ## License

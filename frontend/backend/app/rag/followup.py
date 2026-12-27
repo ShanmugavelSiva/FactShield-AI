@@ -15,7 +15,7 @@ from app.evidence.models import Verdict
 from app.rag.assessment import article_sentences, headline_sentence
 from app.rag.cases import new_id
 from app.rag.config import FollowUpLimits
-from app.rag.grounding import is_grounded, tidy
+from app.rag.grounding import is_grounded, only_names, tidy, without_quoted_claim
 from app.rag.models import (
     AnswerPoint, AnswerStatus, Article, CitedEvidence, Exchange, ExtractionStatus, Reference, ReferenceKind,
     SavedInvestigation, SourceReport,
@@ -137,6 +137,7 @@ Rules:
 - Answer in the language of the question, in 1 to {limits.points} short points of plain text.
 - Every point needs "refs": the ids of the records that state it. Use the most direct records.
 - Keep numbers, names and dates exactly as in the records. Do not put ids in the text; do not use Markdown.
+- When you mention the submitted claim, put its words in double quotes: it is what was checked, not a fact.
 - If you quote, copy the words exactly and put them in double quotes.
 - Dates of publication are not dates of events. Say when sources conflict, and compare their dates.
 - Do not say that two reports describe the same event unless their sentences show it.
@@ -152,14 +153,23 @@ RECORDS:
     payload = generate_json(prompt)
     if not isinstance(payload, dict) or not isinstance(payload.get("points", []), list):
         raise UnusableAnswer
+    submitted_claims = [claim.text for claim in case.report.claims]
+    results = {
+        claim.id: f"{records[claim.id].text.replace(claim.text, '')} {only_names(claim.text)}"
+        for claim in case.report.claims if claim.id in records
+    }
     points, removed = [], 0
-    for raw in payload.get("points", [])[:limits.points] if payload.get("answered") is not False else []:
+    for raw in payload.get("points", [])[:limits.points] if payload.get("answered", True) is True else []:
         text = tidy(raw.get("text")) if isinstance(raw, dict) else ""
         refs = raw.get("refs") if isinstance(raw, dict) else None
         found = [records[key] for key in dict.fromkeys(map(str, refs if isinstance(refs, list) else [])) if key in records]
         # A number from the question proves nothing: "Did 500 people die?" is not evidence for 500.
-        allowed = [f"{item.text} {item.publication_date or ''}" for item in found]
-        if text and found and is_grounded(text, allowed):
+        # The result record repeats the submitted claim, whose figures are what is being checked.
+        allowed = [f"{results.get(item.ref_id, item.text)} {item.publication_date or ''}" for item in found]
+        names = [name for item in found for name in (item.publisher, item.url)]
+        if any(item.kind is ReferenceKind.ASSESSMENT for item in found):  # the result is about all sources
+            names += [name for source in case.report.sources for name in (source.publisher, source.url)]
+        if text and found and is_grounded(without_quoted_claim(text, submitted_claims), allowed, names):
             points.append(AnswerPoint(text=text, references=found))
         else:
             removed += 1
@@ -175,24 +185,37 @@ RECORDS:
     )
 
 
+# English and Tamil, chosen by the language of the submission.
+_SUGGESTIONS = {
+    "why": ("Why was this claim marked {}?", "இந்தக் கூற்று ஏன் {} எனக் குறிக்கப்பட்டது?"),
+    "conflict": ("How do the conflicting sources differ, and which is newer?", "முரண்படும் ஆதாரங்கள் எவ்வாறு வேறுபடுகின்றன? அவற்றில் புதியது எது?"),
+    "against": ("Which source contradicts the claim, and what exactly does it say?", "எந்த ஆதாரம் இந்தக் கூற்றுக்கு முரணாக உள்ளது? அதில் என்ன கூறப்பட்டுள்ளது?"),
+    "for": ("Show the exact supporting passage.", "இந்தக் கூற்றை ஆதரிக்கும் பகுதியை அப்படியே காட்டவும்."),
+    "same": ("Are these publishers describing the same event?", "இந்தச் செய்தி நிறுவனங்கள் ஒரே நிகழ்வைப் பற்றியா எழுதுகின்றன?"),
+    "recent": ("How recent are these reports?", "இந்தச் செய்திகள் எப்போது வெளியானவை?"),
+    "missing": ("What information is missing?", "எந்தத் தகவல் இன்னும் கிடைக்கவில்லை?"),
+}
+
+
+def _is_tamil(text: str) -> bool:
+    letters = [char for char in text if char.isalpha()]
+    return sum("\u0b80" <= char <= "\u0bff" for char in letters) > len(letters) / 2
+
+
 def suggest_questions(case: SavedInvestigation) -> list[str]:
     """Questions this investigation can probably answer, chosen by rules."""
     claims, sources = case.report.claims, case.report.sources
-    questions = []
     stances = {item.stance.value for claim in claims for item in claim.evidence}
     first = next((claim for claim in claims if claim.verdict), None)
-    if first:
-        questions.append(f"Why was this claim marked {first.verdict.value}?")
-    if any(claim.conflicting_evidence for claim in claims):
-        questions.append("How do the conflicting sources differ, and which is newer?")
-    if "contradicts" in stances:
-        questions.append("Which source contradicts the claim, and what exactly does it say?")
-    if "supports" in stances:
-        questions.append("Show the exact supporting passage.")
-    if len(sources) > 1:
-        questions.append("Are these publishers describing the same event?")
-    if sources:
-        questions.append("How recent are these reports?")
-    if any(claim.verdict is Verdict.UNVERIFIED for claim in claims) or not stances:
-        questions.append("What information is missing?")
-    return questions[:5]
+    wanted = {
+        "why": first is not None,
+        "conflict": any(claim.conflicting_evidence for claim in claims),
+        "against": "contradicts" in stances,
+        "for": "supports" in stances,
+        "same": len(sources) > 1,
+        "recent": bool(sources),
+        "missing": any(claim.verdict is Verdict.UNVERIFIED for claim in claims) or not stances,
+    }
+    language = int(_is_tamil(case.submission.text or ""))
+    verdict = first.verdict.value if first else ""
+    return [_SUGGESTIONS[key][language].format(verdict) for key, applies in wanted.items() if applies][:5]

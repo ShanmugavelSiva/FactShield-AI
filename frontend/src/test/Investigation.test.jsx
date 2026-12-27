@@ -1,19 +1,20 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import Investigate from '../pages/Investigate'
 import InvestigationDetail from '../pages/InvestigationDetail'
 import Investigations from '../pages/Investigations'
 import Compare from '../pages/Compare'
+import SharedComparison from '../pages/SharedComparison'
 import SharedReport from '../pages/SharedReport'
 import { comparisonService, investigationService } from '../services'
 import { failure, investigation, quote, source } from './fixtures'
 
 vi.mock('../services', () => ({
   investigationService: Object.fromEntries(
-    ['create', 'list', 'get', 'remove', 'report', 'messages', 'ask', 'share', 'stopSharing', 'shared'].map((name) => [name, vi.fn()]),
+    ['start', 'job', 'list', 'get', 'remove', 'report', 'messages', 'ask', 'passages', 'share', 'stopSharing', 'shared'].map((name) => [name, vi.fn()]),
   ),
-  comparisonService: { create: vi.fn(), get: vi.fn() },
+  comparisonService: Object.fromEntries(['create', 'get', 'report', 'share', 'stopSharing', 'shared'].map((name) => [name, vi.fn()])),
 }))
 
 const answer = {
@@ -34,6 +35,7 @@ function open(path, state) {
         <Route path="/compare" element={<Compare />} />
         <Route path="/comparisons/:id" element={<Compare />} />
         <Route path="/shared/:token" element={<SharedReport />} />
+        <Route path="/shared/comparisons/:token" element={<SharedComparison />} />
       </Routes>
     </MemoryRouter>,
   )
@@ -41,6 +43,7 @@ function open(path, state) {
 
 beforeEach(() => {
   vi.resetAllMocks()
+  sessionStorage.clear()
   investigationService.messages.mockResolvedValue({ data: [] })
 })
 
@@ -55,29 +58,73 @@ describe('Investigate', () => {
     fireEvent.change(screen.getByLabelText('Article link', { selector: 'input' }), { target: { value: 'news.example/a' } })
     submit()
     expect(screen.getByRole('alert')).toHaveTextContent('Enter a complete link')
-    expect(investigationService.create).not.toHaveBeenCalled()
+    expect(investigationService.start).not.toHaveBeenCalled()
   })
 
-  it('sends a claim and opens the result', async () => {
+  const job = (status, more) => ({ data: { id: 'job_1', status, stage: 'SEARCHING', result_id: null, error: null, ...more } })
+
+  it('sends a claim, shows how far it is, and opens the result', async () => {
+    investigationService.start.mockResolvedValue(job('QUEUED', { stage: 'WAITING' }))
     let finish
-    investigationService.create.mockReturnValue(new Promise((resolve) => { finish = resolve }))
-    open('/investigate', { text: ' India won ' })
-    submit()
-    expect(investigationService.create).toHaveBeenCalledWith({ text: 'India won' })
-    expect(screen.getByText(/Investigating…/)).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Investigate' })).toBeDisabled()
-    finish({ data: investigation() })
-    expect(await screen.findByRole('heading', { name: 'India won the cup' })).toBeInTheDocument()
-    expect(investigationService.get).not.toHaveBeenCalled()
+    investigationService.job.mockResolvedValueOnce(job('RUNNING')).mockReturnValue(new Promise((resolve) => { finish = resolve }))
+    investigationService.get.mockResolvedValue({ data: investigation() })
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      open('/investigate', { text: ' India won ' })
+      submit()
+      expect(investigationService.start).toHaveBeenCalledWith({ text: 'India won' })
+      expect(screen.getByRole('button', { name: 'Investigate' })).toBeDisabled()
+      expect(await screen.findByText(/Searching for reports/)).toBeInTheDocument()
+      await vi.advanceTimersByTimeAsync(2100)
+      finish(job('DONE', { result_id: 'inv_1' }))
+      expect(await screen.findByRole('heading', { name: 'India won the cup' })).toBeInTheDocument()
+    } finally { vi.useRealTimers() }
+    expect(investigationService.start).toHaveBeenCalledTimes(1)
+    expect(sessionStorage.getItem('factshield_job')).toBeNull()
   })
 
   it('sends a link and keeps it when the server refuses', async () => {
-    investigationService.create.mockRejectedValue(failure(422, 'The publisher does not allow this page to be read automatically.'))
+    investigationService.start.mockRejectedValue(failure(429, 'Your earlier investigations are still running. Please wait for them.'))
     open('/investigate', { url: 'https://news.example/a' })
     submit()
-    expect(investigationService.create).toHaveBeenCalledWith({ url: 'https://news.example/a' })
-    expect(await screen.findByText(/does not allow this page/)).toBeInTheDocument()
+    expect(investigationService.start).toHaveBeenCalledWith({ url: 'https://news.example/a' })
+    expect(await screen.findByText(/earlier investigations are still running/)).toBeInTheDocument()
     expect(screen.getByDisplayValue('https://news.example/a')).toBeEnabled()
+    expect(investigationService.job).not.toHaveBeenCalled()
+  })
+
+  it('explains a failed investigation and shows no verdict', async () => {
+    investigationService.start.mockResolvedValue(job('QUEUED'))
+    investigationService.job.mockResolvedValue(job('FAILED', { error: 'The publisher does not allow this page to be read automatically.' }))
+    open('/investigate', { url: 'https://news.example/a' })
+    submit()
+    expect(await screen.findByText(/does not allow this page/)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Investigate' })).toBeEnabled()
+    expect(screen.queryByText(/unverified/i)).not.toBeInTheDocument()
+    expect(sessionStorage.getItem('factshield_job')).toBeNull()
+  })
+
+  it('continues after a reload and a short loss of connection', async () => {
+    sessionStorage.setItem('factshield_job', 'job_1')
+    investigationService.job.mockRejectedValueOnce(new Error('offline')).mockResolvedValue(job('DONE', { result_id: 'inv_1' }))
+    investigationService.get.mockResolvedValue({ data: investigation() })
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      open('/investigate')
+      expect(screen.getByText(/Investigating…/)).toBeInTheDocument()
+      await vi.advanceTimersByTimeAsync(2100)
+      expect(await screen.findByRole('heading', { name: 'India won the cup' })).toBeInTheDocument()
+    } finally { vi.useRealTimers() }
+    expect(investigationService.job).toHaveBeenCalledWith('job_1')
+    expect(investigationService.start).not.toHaveBeenCalled()
+  })
+
+  it('gives up on a job that does not exist any more', async () => {
+    sessionStorage.setItem('factshield_job', 'job_1')
+    investigationService.job.mockRejectedValue(failure(404, 'This job does not exist in your workspace, or it ended long ago.'))
+    open('/investigate')
+    expect(await screen.findByText(/ended long ago/)).toBeInTheDocument()
+    expect(sessionStorage.getItem('factshield_job')).toBeNull()
   })
 })
 
@@ -127,6 +174,78 @@ describe('Investigation result', () => {
   })
 })
 
+describe('Limits of the evidence', () => {
+  it('points out copies and keyword-only search', async () => {
+    const item = investigation()
+    item.report.semantic_search = 'UNAVAILABLE'
+    item.report.sources[1].same_text_as = 'S1'
+    item.report.claims[0].publishers = 1
+    investigationService.get.mockResolvedValue({ data: item })
+    open('/investigations/inv_1')
+    expect(await screen.findByText(/only matched by keywords/)).toBeInTheDocument()
+    expect(screen.getByText('Repeats S1, so it is not counted as a separate source')).toBeInTheDocument()
+    // This report has no publisher_check, so the page does not claim that anyone was read in full.
+    expect(screen.getByText(/Publishers cited for or against this claim: 1\. This may include/)).toBeInTheDocument()
+    expect(screen.queryByText(/with a full article/)).not.toBeInTheDocument()
+  })
+
+  it('says nothing when both searches worked', async () => {
+    const item = investigation()
+    item.report.semantic_search = 'OK'
+    investigationService.get.mockResolvedValue({ data: item })
+    open('/investigations/inv_1')
+    expect(await screen.findByText('Sources (3)')).toBeInTheDocument()
+    expect(screen.queryByText(/matched by keywords/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/Publishers cited/)).not.toBeInTheDocument()
+  })
+})
+
+describe('Publisher count', () => {
+  const show = async (check, publishers = 3) => {
+    const item = investigation()
+    Object.assign(item.report.claims[0], { publishers, publisher_check: check })
+    investigationService.get.mockResolvedValue({ data: item })
+    open('/investigations/inv_1')
+    await screen.findByText('Sources (3)')
+  }
+  const count = (text) => expect(screen.getByText(text)).toBeInTheDocument()
+
+  it('confirms only three full articles', async () => {
+    await show({ required: 3, passed: true, full_articles: ['One', 'Two', 'Three'], headline_only: [] })
+    count('Separate publishers with a full article behind this result: 3 (One, Two, Three)')
+    count('Confirmation by 3 publishers: established')
+    expect(screen.queryByText(/Headline-only/)).not.toBeInTheDocument()
+  })
+
+  it('does not count headlines', async () => {
+    await show({ required: 3, passed: false, full_articles: ['NASA'], headline_only: ['IMDb', 'Yahoo'] })
+    count('Separate publishers with a full article behind this result: 1 (NASA)')
+    count('Headline-only sources, not counted: 2 (IMDb, Yahoo)')
+    count('Confirmation by 3 publishers: not established')
+  })
+
+  it('shows what the server counted for one publisher twice, and for copies', async () => {
+    // Three sources are listed. The server found one publisher among them.
+    await show({ required: 3, passed: false, full_articles: ['BBC'], headline_only: [] }, 1)
+    count('Separate publishers with a full article behind this result: 1 (BBC)')
+    count('Confirmation by 3 publishers: not established')
+  })
+
+  it('says so if no full article supports the result', async () => {
+    await show({ required: 3, passed: false, full_articles: [], headline_only: ['IMDb'] }, 1)
+    count('Separate publishers with a full article behind this result: 0')
+  })
+
+  it('makes no guess for older and unsettled reports', async () => {
+    for (const check of [undefined, null]) {
+      await show(check, 2)
+      count(/Publishers cited for or against this claim: 2\. This may include some known only by a headline/)
+      expect(screen.queryByText(/Confirmation by/)).not.toBeInTheDocument()
+      cleanup()
+    }
+  })
+})
+
 describe('Evidence questions', () => {
   it('answers with the exact passage and says what was removed', async () => {
     investigationService.get.mockResolvedValue({ data: investigation() })
@@ -154,6 +273,39 @@ describe('Evidence questions', () => {
     fireEvent.keyDown(box, { key: 'Enter' })
     expect(await screen.findByText("Gemini's request limit was reached.")).toBeInTheDocument()
     await waitFor(() => expect(box).toHaveValue('And the other?'))
+  })
+})
+
+describe('When the AI is unavailable', () => {
+  const failing = async () => {
+    investigationService.get.mockResolvedValue({ data: investigation() })
+    investigationService.ask.mockRejectedValue(failure(503, 'Gemini is temporarily unavailable.'))
+    open('/investigations/inv_1')
+    fireEvent.click(await screen.findByRole('button', { name: 'Why was this claim marked UNVERIFIED?' }))
+    return screen.findByRole('button', { name: 'Show related passages without AI' })
+  }
+
+  it('offers the publishers’ sentences, clearly not as an answer', async () => {
+    investigationService.passages.mockResolvedValue({ data: [
+      { ref_id: 'S1-0', kind: 'HEADLINE', text: 'A headline.', publisher: 'Paper 1', url: 'https://paper1.example/a' },
+      { ref_id: 'S1-7', kind: 'ARTICLE_SENTENCE', text: 'The stadium was full.', publisher: 'Paper 1', url: 'https://paper1.example/a' },
+    ] })
+    const button = await failing()
+    expect(investigationService.passages).not.toHaveBeenCalled()
+    fireEvent.click(button)
+    expect(await screen.findByText('“The stadium was full.”')).toBeInTheDocument()
+    expect(investigationService.passages).toHaveBeenCalledWith('inv_1', 'Why was this claim marked UNVERIFIED?')
+    expect(screen.getByText('Related passages, not an answer')).toBeInTheDocument()
+    expect(screen.queryByText('“A headline.”')).not.toBeInTheDocument()
+  })
+
+  it('says so when nothing is found or the search fails', async () => {
+    investigationService.passages.mockRejectedValueOnce(new Error('offline')).mockResolvedValue({ data: [] })
+    const button = await failing()
+    fireEvent.click(button)
+    expect(await screen.findByText('The passages could not be loaded.')).toBeInTheDocument()
+    fireEvent.click(button)
+    expect(await screen.findByText(/No readable article passage/)).toBeInTheDocument()
   })
 })
 
@@ -202,6 +354,53 @@ describe('Comparison', () => {
     expect(screen.getByRole('heading', { name: 'Only in article B' })).toBeInTheDocument()
     expect(screen.getByText('Only in A:').parentElement).toHaveTextContent('Rohit Sharma')
     expect(comparisonService.get).not.toHaveBeenCalled()
+  })
+
+  it('can be downloaded, and says so if that fails', async () => {
+    comparisonService.get.mockResolvedValue({ data: result })
+    comparisonService.report.mockResolvedValueOnce({ data: '# Comparison' }).mockRejectedValueOnce({ response: { data: { detail: 'Not found.' } } })
+    URL.createObjectURL = vi.fn(() => 'blob:x')
+    URL.revokeObjectURL = vi.fn()
+    open('/comparisons/cmp_1')
+    const button = await screen.findByRole('button', { name: 'Download' })
+    fireEvent.click(button)
+    await waitFor(() => expect(URL.createObjectURL).toHaveBeenCalledTimes(1))
+    expect(comparisonService.report).toHaveBeenCalledWith('cmp_1')
+    await waitFor(() => expect(button).toBeEnabled())
+    fireEvent.click(button)
+    await waitFor(() => expect(comparisonService.report).toHaveBeenCalledTimes(2))
+    await waitFor(() => expect(button).toBeEnabled())
+    expect(URL.createObjectURL).toHaveBeenCalledTimes(1)
+  })
+
+  it('is shared only after consent, and can be withdrawn', async () => {
+    comparisonService.get.mockResolvedValue({ data: result })
+    comparisonService.share.mockResolvedValue({ data: { token: 'abc', expires_at: '2027-01-25T00:00:00+00:00' } })
+    comparisonService.stopSharing.mockResolvedValue({})
+    open('/comparisons/cmp_1')
+    fireEvent.click(await screen.findByRole('button', { name: 'Share' }))
+    expect(screen.getByText(/Anyone with the link can read the comparison/)).toBeInTheDocument()
+    expect(comparisonService.share).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: 'Create public link' }))
+    expect(await screen.findByDisplayValue(/\/shared\/comparisons\/abc$/)).toBeInTheDocument()
+    expect(comparisonService.share).toHaveBeenCalledWith('cmp_1')
+    fireEvent.click(screen.getByRole('button', { name: 'Share' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Stop sharing' }))
+    await waitFor(() => expect(screen.queryByLabelText(/Public link/)).not.toBeInTheDocument())
+    expect(comparisonService.stopSharing).toHaveBeenCalledWith('cmp_1')
+    expect(investigationService.share).not.toHaveBeenCalled()
+  })
+
+  it('is read-only for others, and an expired link is explained', async () => {
+    comparisonService.shared.mockResolvedValueOnce({ data: { ...result, id: undefined } })
+    open('/shared/comparisons/abc')
+    expect(await screen.findByRole('heading', { name: 'Contradictions' })).toBeInTheDocument()
+    expect(comparisonService.shared).toHaveBeenCalledWith('abc')
+    for (const name of ['Share', 'Download', 'Compare']) expect(screen.queryByRole('button', { name })).not.toBeInTheDocument()
+    expect(comparisonService.get).not.toHaveBeenCalled()
+    comparisonService.shared.mockRejectedValue(failure(404, 'This link does not exist or has expired.'))
+    open('/shared/comparisons/old')
+    expect(await screen.findByText('This link does not exist or has expired.')).toBeInTheDocument()
   })
 
   it('needs two different links', () => {

@@ -1,11 +1,24 @@
 import { useState } from 'react'
 import { Copy, Download, Link2, Printer } from 'lucide-react'
 import toast from 'react-hot-toast'
-import { investigationService } from '../../services'
+import { comparisonService, investigationService } from '../../services'
 import { errorMessage } from '../../services/api'
 import { download } from './format'
 
-export default function SharePanel({ id }) {
+// Everything that differs between the two kinds of report.
+const kinds = {
+  investigation: {
+    service: investigationService, path: '/shared/', file: 'factshield-report.md', title: 'Share this report with a public link?',
+    note: 'Anyone with the link can read the report, including the text you submitted. Your questions and other investigations stay private.',
+  },
+  comparison: {
+    service: comparisonService, path: '/shared/comparisons/', file: 'factshield-comparison.md', title: 'Share this comparison with a public link?',
+    note: 'Anyone with the link can read the comparison and open both articles. Your investigations stay private.',
+  },
+}
+
+export default function SharePanel({ id, kind = 'investigation' }) {
+  const { service, path, file, title, note } = kinds[kind]
   const [confirming, setConfirming] = useState(false)
   const [link, setLink] = useState(null)
   const [busy, setBusy] = useState(false)
@@ -15,19 +28,19 @@ export default function SharePanel({ id }) {
     try { await action() } catch (error) { toast.error(errorMessage(error)) } finally { setBusy(false) }
   }
   const create = () => run(async () => {
-    const { data } = await investigationService.share(id)
-    setLink({ url: `${window.location.origin}/shared/${data.token}`, expires: data.expires_at })
+    const { data } = await service.share(id)
+    setLink({ url: `${window.location.origin}${path}${data.token}`, expires: data.expires_at })
     setConfirming(false)
   })
   const stop = () => run(async () => {
-    await investigationService.stopSharing(id)
+    await service.stopSharing(id)
     setLink(null)
     setConfirming(false)
     toast.success('The shared link no longer works')
   })
   const save = () => run(async () => {
-    const { data } = await investigationService.report(id)
-    download(data, 'factshield-report.md', 'text/markdown')
+    const { data } = await service.report(id)
+    download(data, file, 'text/markdown')
   })
   const copy = async () => {
     try { await navigator.clipboard.writeText(link.url); toast.success('Link copied') } catch { toast.error('Copy the link by hand') }
@@ -42,8 +55,8 @@ export default function SharePanel({ id }) {
       </div>
       {confirming && (
         <div className="card mt-3 text-sm">
-          <p className="font-semibold">Share this report with a public link?</p>
-          <p className="mt-1 text-slate-700 dark:text-slate-300">Anyone with the link can read the report, including the text you submitted. Your questions and other investigations stay private. The link works for 30 days, and replaces any earlier link.</p>
+          <p className="font-semibold">{title}</p>
+          <p className="mt-1 text-slate-700 dark:text-slate-300">{note} The link works for 30 days, and replaces any earlier link.</p>
           <div className="mt-4 flex flex-wrap gap-2">
             <button type="button" className="btn-primary" disabled={busy} onClick={create}>Create public link</button>
             <button type="button" className="btn-secondary" disabled={busy} onClick={stop}>Stop sharing</button>

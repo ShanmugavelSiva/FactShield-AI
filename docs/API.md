@@ -1,5 +1,7 @@
 # FactShield AI — API Documentation
 
+> **Outdated.** This describes the earlier MongoDB version, which is not used. For the present app see [frontend/backend/API.md](../frontend/backend/API.md).
+
 Base URL: `http://localhost:8000` (development)
 
 Interactive docs: `http://localhost:8000/docs`

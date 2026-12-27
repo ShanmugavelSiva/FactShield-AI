@@ -1,5 +1,5 @@
 import { Suspense, lazy } from 'react'
-import { Navigate, Route, Routes } from 'react-router-dom'
+import { Route, Routes } from 'react-router-dom'
 import { DashboardLayout, MainLayout } from './components/layout/Layout'
 import FeatureGate from './components/common/FeatureGate'
 import LoadingSpinner from './components/common/LoadingSpinner'
@@ -11,11 +11,18 @@ const InvestigationDetail = lazy(() => import('./pages/InvestigationDetail'))
 const Investigations = lazy(() => import('./pages/Investigations'))
 const Compare = lazy(() => import('./pages/Compare'))
 const SharedReport = lazy(() => import('./pages/SharedReport'))
+const SharedComparison = lazy(() => import('./pages/SharedComparison'))
 const AnalyzeNews = lazy(() => import('./pages/AnalyzeNews'))
 const EvidenceExplorer = lazy(() => import('./pages/EvidenceExplorer'))
 const Dashboard = lazy(() => import('./pages/Dashboard'))
 const Summarizer = lazy(() => import('./pages/Summarizer'))
 const PredictionHistory = lazy(() => import('./pages/PredictionHistory'))
+const Login = lazy(() => import('./pages/Login'))
+const Register = lazy(() => import('./pages/Register'))
+const ForgotPassword = lazy(() => import('./pages/ForgotPassword'))
+const ResetPassword = lazy(() => import('./pages/ResetPassword'))
+const ConfirmEmail = lazy(() => import('./pages/ConfirmEmail'))
+const FactVerification = lazy(() => import('./pages/FactVerification'))
 const Profile = lazy(() => import('./pages/Profile'))
 const AdminDashboard = lazy(() => import('./pages/AdminDashboard'))
 
@@ -37,6 +44,7 @@ export default function App() {
           <Route path="compare" element={gated(<Compare />)} />
           <Route path="comparisons/:id" element={gated(<Compare />)} />
           <Route path="shared/:token" element={<SharedReport />} />
+          <Route path="shared/comparisons/:token" element={<SharedComparison />} />
           <Route path="analyze" element={<AnalyzeNews />} />
           <Route path="evidence" element={<EvidenceExplorer />} />
           <Route path="dashboard" element={<Dashboard />} />
@@ -44,10 +52,12 @@ export default function App() {
           <Route path="history" element={<PredictionHistory />} />
           <Route path="profile" element={<Profile />} />
           <Route path="admin" element={<AdminDashboard />} />
-          {/* Sign-in never checked a password, and "Verify Facts" never checked a fact. */}
-          <Route path="login" element={<Navigate to="/profile" replace />} />
-          <Route path="register" element={<Navigate to="/profile" replace />} />
-          <Route path="verify" element={<Navigate to="/investigate" replace />} />
+          <Route path="login" element={<Login />} />
+          <Route path="register" element={<Register />} />
+          <Route path="forgot-password" element={<ForgotPassword />} />
+          <Route path="reset-password" element={<ResetPassword />} />
+          <Route path="confirm-email" element={<ConfirmEmail />} />
+          <Route path="verify" element={<FactVerification />} />
           <Route path="*" element={<div className="card text-center"><h1 className="text-xl font-bold">Page not found</h1></div>} />
         </Route>
       </Routes>

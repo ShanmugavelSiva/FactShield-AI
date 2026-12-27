@@ -98,6 +98,7 @@ export default function Summarizer() {
         </label>
 
         <textarea
+          aria-label="Article text"
           className="input-field min-h-[220px] resize-y"
           placeholder="Paste a long news article here..."
           value={text}

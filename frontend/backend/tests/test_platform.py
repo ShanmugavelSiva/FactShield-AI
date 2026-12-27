@@ -52,8 +52,17 @@ class PlatformTests(unittest.TestCase):
         self.assertEqual(self.client.delete(path, headers=ME).json()["message"], "Prediction deleted")
         self.assertEqual(self.texts(ME), ["old"])
 
+    def test_old_records_can_be_deleted_only_by_an_admin(self):
+        for headers in (None, ME, {"X-Admin-Key": "y" * 20}):
+            self.assertEqual(self.client.delete("/history/1", headers=headers).status_code, 403)
+        self.assertEqual(self.texts(), ["old"])
+        with patch.dict(os.environ, {"FACTSHIELD_ADMIN_KEY": "x" * 20}):
+            self.assertEqual(self.client.delete("/history/1", headers={"X-Admin-Key": "x" * 20}).status_code, 200)
+        self.assertEqual(self.texts(), [])
+
     def test_verifications_are_private(self):
-        self.client.post("/verify", json={"claim": "x"}, headers=ME)
+        with patch.object(main, "generate_evidence_json", return_value={"claims": []}):
+            self.assertEqual(self.client.post("/verify", json={"claim": "The bridge opened."}, headers=ME).status_code, 200)
         self.assertEqual(len(self.client.get("/verify/history", headers=ME).json()["items"]), 1)
         self.assertEqual(self.client.get("/verify/history", headers=YOU).json()["items"], [])
 
@@ -74,6 +83,17 @@ class PlatformTests(unittest.TestCase):
         reply = self.client.get("/", headers={"Origin": "https://evil.example"})
         self.assertNotIn("access-control-allow-credentials", reply.headers)
 
+    def test_every_reply_has_security_headers(self):
+        for path, status in (("/features", 200), ("/admin/stats", 403), ("/missing", 404)):
+            reply = self.client.get(path)
+            self.assertEqual(reply.status_code, status)
+            self.assertEqual(
+                [reply.headers.get(name) for name in ("X-Content-Type-Options", "X-Frame-Options", "Referrer-Policy", "Cache-Control")],
+                ["nosniff", "DENY", "no-referrer", "no-store"],
+            )
+        reply = self.client.post("/predict", content=b"x" * 1_100_000)
+        self.assertEqual((reply.status_code, reply.headers["X-Content-Type-Options"]), (413, "nosniff"))
+
     def test_large_bodies_are_refused(self):
         self.assertEqual(self.client.post("/predict", json={"news_text": "x" * 1_100_000}).status_code, 413)
         chunks = (b"x" * 300_000 for _ in range(5))
@@ -91,7 +111,8 @@ class PlatformTests(unittest.TestCase):
 
     def test_features(self):
         self.assertEqual(self.client.get("/features").json(), {
-            "investigations": main.rag_enabled(), "radar": False,
+            "investigations": main.rag_enabled(), "accounts": main.rag_enabled(), "radar": False,
+            "password_reset": False,
         })
 
     def test_url_prediction_uses_the_safe_client(self):

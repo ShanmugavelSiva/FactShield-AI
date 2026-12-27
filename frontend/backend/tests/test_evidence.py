@@ -23,7 +23,7 @@ if str(BACKEND_DIR) not in sys.path:
 from app import main as backend
 from app.evidence.claims import MAX_CLAIMS, extract_claims
 from app.evidence.models import Verdict
-from app.evidence.assessment import overall_verdict
+from app.evidence.assessment import is_forecast, overall_verdict
 from app.evidence.service import parse_published_at
 
 BRIDGE = "The Riverton bridge reopened on Monday."
@@ -239,9 +239,10 @@ class InvestigateApiTests(unittest.TestCase):
         flight = "The Artemis II astronauts have flown around the moon"
         for verdict, stance in (("REFUTED", "contradicts"), ("SUPPORTED", "supports"), ("MISLEADING", "contradicts")):
             with self.subTest(verdict):
-                claim = self.run_single(
+                text = "Artemis II astronauts have flown around the moon."
+                claim = self.run_case(
+                    text, claims_payload(text), found(article(flight, "https://example.com/flight")),
                     [assessment(verdict, ("E1", stance, flight), explanation=f"{outside} [E1].")],
-                    article(flight, "https://example.com/flight"),
                 )["claims"][0]
                 self.assertEqual(claim["verdict"], verdict)
                 self.assertNotIn(outside, claim["explanation"])
@@ -269,9 +270,10 @@ class InvestigateApiTests(unittest.TestCase):
     def test_forecast_does_not_weaken_a_report_of_the_event(self):
         forecast = "Fed Expected to Raise Rates by 25 BPS"
         report = "US Fed raises interest rates by 25 basis points and signals two more next year"
-        claim = self.run_single(
+        text = "The US Fed cut interest rates."
+        claim = self.run_case(
+            text, claims_payload(text), found(article(forecast, "https://example.com/forecast"), article(report, "https://example.com/report")),
             [assessment("REFUTED", ("E1", "contradicts", forecast), ("E2", "contradicts", report))],
-            article(forecast, "https://example.com/forecast"), article(report, "https://example.com/report"),
         )["claims"][0]
         self.assertEqual(claim["verdict"], "REFUTED")
         self.assertEqual([item["stance"] for item in claim["evidence"]], ["context", "contradicts"])
@@ -293,6 +295,9 @@ class InvestigateApiTests(unittest.TestCase):
             "Will the bridge collapse? Officials put viral claim to rest",
         ):
             with self.subTest(headline):
+                self.assertFalse(is_forecast(headline))
+                if headline.startswith("Will"):
+                    continue  # it says nothing about the claim, so it settles nothing
                 body = self.run_single(
                     [assessment("SUPPORTED", ("E1", "supports", headline))],
                     article(headline, "https://example.com/a"),
