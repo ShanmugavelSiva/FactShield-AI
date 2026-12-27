@@ -246,6 +246,9 @@ class Recorder(Budget):
                 self.gemini[-1]["status"] = "timeout"
                 self.stop_reason = self.stop_reason or "gemini did not answer in time"
             self.stop_reason = self.stop_reason or f"gemini request failed ({self.gemini[-1]['status']})"
+            # Google's own words, to tell an overload from a mistake of ours.
+            reason = str(getattr(error, "message", None) or type(error).__name__)
+            self.gemini[-1]["reason"] = reason.replace(os.getenv("GEMINI_API_KEY") or "\0", "<key>")[:300]
             raise
 
 
@@ -422,6 +425,10 @@ def check_question(exchange: dict, saved: dict, case: Case, articles: list[Artic
     }
 
 
+# What the app writes in place of a summary that says more than its sentences. The name in it is not a statement.
+_LEFT_OUT = re.compile(r"The AI’s summary was left out, because these sentences do not show .{1,150}\. Read what they say(?: \(point \d+\))?:")
+
+
 def check_comparison(result: dict, case: Case, articles: list[Article]) -> dict:
     allowed = {side: passages({side: article}) for side, article in zip("AB", articles)}
     citations = [
@@ -434,7 +441,15 @@ def check_comparison(result: dict, case: Case, articles: list[Article]) -> dict:
         outcome = "COMPARED_WITHOUT_POINTS"
     citations_ok = quotes_ok(citations) and all(point["a"] or point["b"] for point in result["points"])
     problems = [] if outcome == "COMPARED" else ["There is no point to check."]
+    left_out = [point for point in result["points"] if _LEFT_OUT.fullmatch(point["summary"])]
+    # The app counts them too. An answer of the AI that only looks like such a note is checked like any other.
+    if not any(item.startswith(f"{len(left_out)} summary(ies) by the AI") for item in result["limitations"]):
+        left_out = []
+    if left_out and len(left_out) == len(result["points"]):
+        problems.append("Every summary of the AI was left out, so none can be checked.")
     for point in result["points"]:
+        if point in left_out:
+            continue
         summary = point["summary"]
         problems += [f"Neither article states this: {summary}" for pattern in case.not_stated if re.search(pattern, summary, re.IGNORECASE)]
         for side, article in zip("ab", articles):
@@ -445,7 +460,7 @@ def check_comparison(result: dict, case: Case, articles: list[Article]) -> dict:
     return {
         "outcome": outcome, "same_event": result["same_event"], "explanation": result["explanation"],
         "points": [{"kind": point["kind"], "summary": point["summary"]} for point in result["points"]],
-        "limitations": result["limitations"], "citations": citations, "citations_ok": citations_ok,
+        "limitations": result["limitations"], "citations": citations, "citations_ok": citations_ok, "summaries_left_out": len(left_out),
         # Not needed to pass: no point is wrong because another one is missing. But it is worth knowing.
         "disagreement_shown": any({case.claimed_by, case.disputed_by} <= texts for texts in both),
         "levels": levels(result["status"] == "COMPARED", citations_ok, problems),
@@ -516,16 +531,22 @@ def check_again(folder: Path, case: Case, articles: list[Article], confirmation:
         except (OSError, ValueError) as error:
             raise NotReady(f"{folder / name}.json cannot be read.") from error
 
-    conflict = read("conflict")["response"]
     summary = read("summary")
-    scenarios = {
-        "conflict": check_conflict(conflict, case, articles, read("conflict-gemini")["prompts"]),
-        "question": check_question(read("question")["response"], conflict, case, articles),
-        "comparison": check_comparison(read("comparison")["response"], case, articles),
-        "confirmation": check_confirmation(read("confirmation")["response"], confirmation, reports),
+    checks = {
+        "conflict": lambda data: check_conflict(data, case, articles, read("conflict-gemini")["prompts"]),
+        "question": lambda data: check_question(data, read("conflict")["response"], case, articles),
+        "comparison": lambda data: check_comparison(data, case, articles),
+        "confirmation": lambda data: check_confirmation(data, confirmation, reports),
     }
-    for entry in scenarios.values():
-        entry["levels"]["api"] = bool(summary["completed"])
+    scenarios = {}
+    for name, check in checks.items():
+        entry = summary["scenarios"][name]
+        if entry["outcome"].startswith(("STOPPED", "NOT_RUN", "HTTP_")):  # there is no complete answer to judge
+            scenarios[name] = {"outcome": entry["outcome"]}
+            continue
+        scenarios[name] = check(read(name)["response"])
+        # Only newer runs say it for each scenario.
+        scenarios[name]["levels"]["api"] = entry.get("levels", {}).get("api", bool(summary["completed"]))
     return {"checked_again": str(folder), "scenarios": scenarios} | verdicts(scenarios)
 
 

@@ -284,6 +284,26 @@ class ScenarioTests(Offline):
         self.assertEqual((question["outcome"], question["removed"]), ("INSUFFICIENT_EVIDENCE", 1))
         self.assertEqual((comparison["outcome"], comparison["citations"]), ("COMPARED_WITHOUT_POINTS", []))
 
+    def test_a_note_of_the_app_is_not_a_statement_of_the_ai(self):
+        def compared(prompt):
+            ids = {"a": [FakeClient.id_of(prompt, CASE.claimed_by)], "b": [FakeClient.id_of(prompt, CASE.disputed_by)]}
+            return {"same_event": True, "entities": [], "points": [{"kind": "COMMON", "summary": text, **ids} for text in said]}
+
+        note = "The AI’s summary was left out, because these sentences do not show “Zurich”. Read what they say:"
+        for said, left_out, passed in (
+            (["The bridge opened to traffic.", "The town of Zurich paid for it."], 1, True),
+            (["The town of Zurich paid for it."], 1, False),  # nothing of the AI is left
+        ):
+            with self.subTest(said=said):
+                limiter.reset()
+                found = self.validate(FakeClient(compare=compared))[1]["scenarios"]["comparison"]
+                self.assertEqual((found["summaries_left_out"], found["passed"]), (left_out, passed), found["levels"])
+                self.assertEqual([point["summary"] for point in found["points"]], [*said[:-1], note])
+        # The AI writes the note itself. The app did not count it, so it gets no exception.
+        points = [{"kind": "COMMON", "summary": text, "a": [], "b": []} for text in (note, "The bridge opened to traffic.")]
+        result = {"status": "COMPARED", "same_event": True, "explanation": "", "limitations": [], "points": points}
+        self.assertEqual(live.check_comparison(result, CASE, ARTICLES)["summaries_left_out"], 0)
+
 
 class CitationCheckTests(unittest.TestCase):
     """The checker itself has to notice wrong quotes, or its result means nothing."""
@@ -321,6 +341,19 @@ class LimitTests(Offline):
                     failed = {1: 0, 2: 0, 3: 1, 4: 2, 5: 3, 6: 3}[number]
                     self.assertTrue(outcomes[failed].startswith("STOPPED"))
                     self.assertTrue(all(item.startswith("NOT_RUN") for item in outcomes[failed + 1:]))
+
+    def test_an_interrupted_run_can_be_checked_again(self):
+        for number, finished in ((1, 0), (3, 1), (4, 2), (5, 3)):
+            with self.subTest(request=number):
+                limiter.reset()
+                folder, summary = self.validate(FakeClient(fail_at=number, code=503))
+                self.assertTrue(summary["gemini_log"][-1]["reason"])
+                self.assertNotIn("test-key", json.dumps(summary))
+                again = live.check_again(folder, CASE, ARTICLES, CONFIRMATION, REPORTS)
+                self.assertFalse(again["passed"])
+                self.assertEqual([item["passed"] for item in again["scenarios"].values()],
+                                 [item["passed"] for item in summary["scenarios"].values()])
+                self.assertEqual(sum(bool(item.get("levels")) for item in again["scenarios"].values()), finished)
 
     def test_other_failures_end_the_run_too(self):
         client = FakeClient(fail_at=1, code=500)

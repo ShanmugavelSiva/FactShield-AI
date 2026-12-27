@@ -233,6 +233,50 @@ class DeadlineTests(unittest.TestCase):
             client.get(f"http://{address}/")
         self.assertLess(time.monotonic() - started, 1.6)
 
+    def ask_silent(self, families, seconds, working=None):
+        """Ask a server with these addresses, which are all silent apart from `working`. Returns the reply or None, and the tries."""
+        names = {socket.AF_INET6: "2001:db8::{}", socket.AF_INET: "192.0.2.{}"}
+        found = [(family, socket.SOCK_STREAM, 6, "", (names[family].format(n), 80)) for n, family in enumerate(families)]
+        tries = []
+
+        def one(address, timeout=None, source_address=None):
+            tries.append(address[0])
+            if working and address[0].startswith("192."):
+                connection = socket.socket()
+                connection.settimeout(timeout)
+                connection.connect(working)
+                return connection
+            time.sleep(timeout)
+            raise TimeoutError("timed out")
+
+        with (
+            patch("socket.getaddrinfo", return_value=found), patch("socket.create_connection", one),
+            patch("app.deadline.ADDRESS_SECONDS", 0.2, create=True), httpx.Client(transport=deadline_transport(seconds), timeout=seconds) as client,
+        ):
+            try:
+                return client.get("http://gemini.test/").text, tries
+            except httpx.TimeoutException:
+                return None, tries
+
+    def test_all_addresses_of_a_server_share_the_limit(self):
+        started = time.monotonic()
+        reply, tries = self.ask_silent([socket.AF_INET6] * 8 + [socket.AF_INET] * 8, 0.7)
+        self.assertIsNone(reply)
+        self.assertLess(time.monotonic() - started, 1.5)
+        self.assertGreater(len(tries), 1)
+
+    def test_a_network_that_drops_ipv6(self):
+        host, port = self.serve([b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"], 0).split(":")
+        reply, tries = self.ask_silent([socket.AF_INET6] * 8 + [socket.AF_INET] * 8, 3, (host, int(port)))
+        self.assertEqual((reply, tries), ("ok", ["2001:db8::0", "192.0.2.8"]))
+
+    def test_an_unknown_name_is_a_connection_error(self):
+        with (
+            patch("socket.getaddrinfo", side_effect=socket.gaierror("unknown")),
+            httpx.Client(transport=deadline_transport(1)) as client, self.assertRaises(httpx.ConnectError),
+        ):
+            client.get("http://gemini.test/")
+
     @unittest.skipUnless(shutil.which("openssl"), "openssl is needed to make a certificate")
     def test_encrypted_connections(self):
         with tempfile.TemporaryDirectory() as folder:
