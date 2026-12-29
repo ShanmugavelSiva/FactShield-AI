@@ -31,11 +31,7 @@ export default function Summarizer() {
       setSummary('')
       setCopied(false)
 
-      console.log('Sending text:', text)
-
       const response = await summarizerService.summarize(text)
-
-      console.log('API response:', response.data)
 
       setSummary(response.data.summary)
 
@@ -102,6 +98,7 @@ export default function Summarizer() {
         </label>
 
         <textarea
+          aria-label="Article text"
           className="input-field min-h-[220px] resize-y"
           placeholder="Paste a long news article here..."
           value={text}

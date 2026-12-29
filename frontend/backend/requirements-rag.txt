@@ -1,0 +1,5 @@
+# Optional: ChromaDB as the vector index for Phase 2. Without it, a built-in SQLite index is used,
+# with the same search quality in our tests. Semantic search itself needs Ollama, not this file.
+# Adds about 60 packages and 90 MB of memory. Not needed while FACTSHIELD_RAG_ENABLED is off.
+-r requirements.txt
+chromadb==1.5.9

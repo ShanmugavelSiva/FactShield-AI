@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { Link } from 'react-router-dom'
 import { motion } from 'framer-motion'
 import toast from 'react-hot-toast'
 import {
@@ -17,6 +18,7 @@ import Badge from '../components/common/Badge'
 import LoadingSpinner from '../components/common/LoadingSpinner'
 import { predictionService } from '../services'
 import API_BASE from '../config/api'
+import { useFeatures } from '../context/FeaturesContext'
 
 function PredictionResult({ result }) {
   const prediction = String(result?.prediction || 'UNKNOWN').toUpperCase()
@@ -193,6 +195,7 @@ function FactCheckResult({ result }) {
 }
 
 export default function AnalyzeNews() {
+  const features = useFeatures()
   const [text, setText] = useState('')
   const [url, setUrl] = useState('')
   const [mode, setMode] = useState('text')
@@ -258,8 +261,8 @@ export default function AnalyzeNews() {
   return (
     <div className="mx-auto max-w-4xl space-y-6">
       <div>
-        <h1 className="text-3xl font-bold">Analyze News</h1>
-        <p className="mt-1 text-slate-500">Compare a text-pattern ML prediction with current web evidence.</p>
+        <h1 className="text-3xl font-bold">Style check</h1>
+        <p className="mt-1 text-slate-500">A quick look at the writing style and current headlines. For full articles and quotes, use <Link to="/investigate" className="font-medium underline">Investigate</Link>.</p>
       </div>
 
       <Card>
@@ -273,9 +276,9 @@ export default function AnalyzeNews() {
         </div>
 
         {mode === 'text' ? (
-          <textarea className="input-field min-h-[200px] resize-y" placeholder="Paste a news article or factual claim here..." value={text} onChange={(event) => { setText(event.target.value); setResult(null); setFactCheck(null); setFactCheckError('') }} />
+          <textarea aria-label="Claim or article text" className="input-field min-h-[200px] resize-y" placeholder="Paste a news article or factual claim here..." value={text} onChange={(event) => { setText(event.target.value); setResult(null); setFactCheck(null); setFactCheckError('') }} />
         ) : (
-          <input type="url" className="input-field" placeholder="https://example.com/news-article" value={url} onChange={(event) => { setUrl(event.target.value); setResult(null); setFactCheck(null); setFactCheckError('') }} />
+          <input type="url" aria-label="Article link" className="input-field" placeholder="https://example.com/news-article" value={url} onChange={(event) => { setUrl(event.target.value); setResult(null); setFactCheck(null); setFactCheckError('') }} />
         )}
 
         <button onClick={handleAnalyze} disabled={loading} className="btn-primary mt-4 w-full py-3 sm:w-auto">
@@ -292,6 +295,12 @@ export default function AnalyzeNews() {
       )}
 
       {factCheck && <FactCheckResult result={factCheck} />}
+
+      {factCheck && (
+        <Link to={features?.investigations ? '/investigate' : '/evidence'} state={mode === 'url' && features?.investigations ? { url: url.trim() } : { text: factCheck.claim }} className="btn-secondary">
+          <Search className="h-4 w-4" /> Investigate claim by claim
+        </Link>
+      )}
 
       {factCheckError && (
         <div className="card mt-6 border border-amber-500/40 bg-amber-50 text-sm text-amber-900 dark:bg-amber-950/30 dark:text-amber-200">

@@ -1,0 +1,3 @@
+# Needed if DATABASE_URL is set, so that user data is kept in PostgreSQL instead of local files.
+-r requirements.txt
+psycopg[binary]==3.3.11

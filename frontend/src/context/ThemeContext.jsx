@@ -20,6 +20,14 @@ export function ThemeProvider({ children }) {
     }
   }, [darkMode])
 
+  // Paper is white, so a report is always printed in light colours.
+  useEffect(() => {
+    const print = window.matchMedia('print')
+    const apply = () => document.documentElement.classList.toggle('dark', darkMode && !print.matches)
+    print.addEventListener?.('change', apply)
+    return () => print.removeEventListener?.('change', apply)
+  }, [darkMode])
+
   const toggleTheme = () => setDarkMode((prev) => !prev)
 
   return (

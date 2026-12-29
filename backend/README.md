@@ -1,5 +1,7 @@
 # FactShield AI — Backend
 
+> **Outdated.** This describes the earlier MongoDB version, which is not used. For the present app see [frontend/backend/DEPLOYMENT.md](../frontend/backend/DEPLOYMENT.md).
+
 FastAPI REST API with JWT authentication.
 
 ## Status

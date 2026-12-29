@@ -1,0 +1,6 @@
+# Optional: a cross-encoder that orders passages more accurately. Needs about 175 MB more memory
+# once the files are prepared (then without the tokenizers package), and about 700 MB otherwise.
+# Off unless FACTSHIELD_RERANKER_DIR is set. See "Reranking" in DEPLOYMENT.md for the model files.
+-r requirements.txt
+onnxruntime==1.32.0
+tokenizers==1.0.1

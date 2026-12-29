@@ -1,126 +1,56 @@
-import { Link } from 'react-router-dom'
-import { Shield, Menu, X, Sun, Moon, LogOut, User, LayoutDashboard } from 'lucide-react'
 import { useState } from 'react'
+import { Link, NavLink } from 'react-router-dom'
+import clsx from 'clsx'
+import { Menu, Moon, Shield, Sun, User, X } from 'lucide-react'
 import { useAuth } from '../../context/AuthContext'
+import { useFeatures } from '../../context/FeaturesContext'
 import { useTheme } from '../../context/ThemeContext'
 
-const navLinks = [
-  { to: '/dashboard', label: 'Dashboard' },
-  { to: '/analyze', label: 'Analyze' },
-  { to: '/verify', label: 'Verify Facts' },
+const investigations = [
+  { to: '/investigate', label: 'Investigate' },
+  { to: '/investigations', label: 'My investigations' },
+  { to: '/compare', label: 'Compare' },
+]
+const others = [
+  { to: '/verify', label: 'Quick check' },
+  { to: '/analyze', label: 'Style check' },
   { to: '/summarize', label: 'Summarize' },
   { to: '/history', label: 'History' },
+  { to: '/dashboard', label: 'Dashboard' },
 ]
 
 export default function Navbar() {
-  const { user, isAuthenticated, isAdmin, logout } = useAuth()
+  const { name, isAdmin, username } = useAuth()
+  const features = useFeatures()
   const { darkMode, toggleTheme } = useTheme()
-  const [mobileOpen, setMobileOpen] = useState(false)
+  const [open, setOpen] = useState(false)
+  const main = features && !features.investigations ? [{ to: '/evidence', label: 'Evidence' }] : investigations
+  const links = [...main, ...others, ...(isAdmin ? [{ to: '/admin', label: 'Admin' }] : [])]
+  const label = username || name || 'Workspace'
+  const linkClass = ({ isActive }) => clsx('text-sm font-medium transition-colors hover:text-brand-600 dark:hover:text-brand-400', isActive ? 'text-brand-700 dark:text-brand-300' : 'text-slate-700 dark:text-slate-300')
 
   return (
-    <header className="sticky top-0 z-50 border-b border-slate-200/80 bg-white/80 backdrop-blur-lg dark:border-slate-800 dark:bg-slate-950/80">
-      <nav className="mx-auto flex max-w-7xl items-center justify-between px-4 py-4 sm:px-6 lg:px-8">
-        <Link to="/" className="flex items-center gap-2">
-          <Shield className="h-8 w-8 text-brand-600" />
-          <span className="text-xl font-bold">
-            Fact<span className="gradient-text">Shield</span> AI
-          </span>
+    <header className="sticky top-0 z-50 border-b border-slate-200/80 bg-white/90 backdrop-blur-lg dark:border-slate-800 dark:bg-slate-950/90 print:hidden">
+      <nav aria-label="Main" className="mx-auto flex max-w-7xl items-center justify-between gap-4 px-4 py-4 sm:px-6 lg:px-8">
+        <Link to="/" className="flex shrink-0 items-center gap-2">
+          <Shield className="h-8 w-8 text-brand-600" aria-hidden="true" />
+          <span className="text-xl font-bold">Fact<span className="gradient-text">Shield</span> AI</span>
         </Link>
-
-        <div className="hidden items-center gap-6 md:flex">
-          {isAuthenticated ? (
-            <>
-              {navLinks.map((link) => (
-                <Link
-                  key={link.to}
-                  to={link.to}
-                  className="text-sm font-medium text-slate-600 transition-colors hover:text-brand-600 dark:text-slate-300 dark:hover:text-brand-400"
-                >
-                  {link.label}
-                </Link>
-              ))}
-              {isAdmin && (
-                <Link
-                  to="/admin"
-                  className="text-sm font-medium text-purple-600 hover:text-purple-700 dark:text-purple-400"
-                >
-                  Admin
-                </Link>
-              )}
-            </>
-          ) : (
-            <>
-              <Link to="/login" className="text-sm font-medium text-slate-600 hover:text-brand-600 dark:text-slate-300">
-                Login
-              </Link>
-              <Link to="/register" className="btn-primary text-sm">
-                Get Started
-              </Link>
-            </>
-          )}
+        <div className="hidden items-center gap-5 xl:flex">
+          {links.map(({ to, label }) => <NavLink key={to} to={to} end className={linkClass}>{label}</NavLink>)}
         </div>
-
-        <div className="flex items-center gap-2">
-          <button
-            onClick={toggleTheme}
-            className="rounded-lg p-2 text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
-            aria-label="Toggle theme"
-          >
+        <div className="flex items-center gap-1">
+          <button type="button" onClick={toggleTheme} className="rounded-lg p-2 text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800" aria-label={darkMode ? 'Use light colours' : 'Use dark colours'}>
             {darkMode ? <Sun className="h-5 w-5" /> : <Moon className="h-5 w-5" />}
           </button>
-
-          {isAuthenticated && (
-            <div className="hidden items-center gap-2 md:flex">
-              <Link to="/profile" className="flex items-center gap-2 rounded-lg px-3 py-2 text-sm hover:bg-slate-100 dark:hover:bg-slate-800">
-                <User className="h-4 w-4" />
-                {user?.username}
-              </Link>
-              <button onClick={logout} className="rounded-lg p-2 text-slate-500 hover:bg-red-50 hover:text-red-600 dark:hover:bg-red-950">
-                <LogOut className="h-4 w-4" />
-              </button>
-            </div>
-          )}
-
-          <button
-            className="rounded-lg p-2 md:hidden"
-            onClick={() => setMobileOpen(!mobileOpen)}
-            aria-label="Toggle menu"
-          >
-            {mobileOpen ? <X className="h-6 w-6" /> : <Menu className="h-6 w-6" />}
-          </button>
+          <Link to="/profile" className="hidden items-center gap-2 rounded-lg px-3 py-2 text-sm hover:bg-slate-100 dark:hover:bg-slate-800 xl:flex"><User className="h-4 w-4" aria-hidden="true" /> <span className="max-w-32 truncate">{label}</span></Link>
+          {features?.accounts && !username && <Link to="/login" className="hidden rounded-lg px-3 py-2 text-sm font-semibold text-brand-700 hover:bg-slate-100 dark:text-brand-300 dark:hover:bg-slate-800 xl:block">Sign in</Link>}
+          <button type="button" className="rounded-lg p-2 xl:hidden" onClick={() => setOpen(!open)} aria-expanded={open} aria-label="Menu">{open ? <X className="h-6 w-6" /> : <Menu className="h-6 w-6" />}</button>
         </div>
       </nav>
-
-      {mobileOpen && (
-        <div className="border-t border-slate-200 px-4 py-4 dark:border-slate-800 md:hidden">
-          <div className="flex flex-col gap-3">
-            {isAuthenticated ? (
-              <>
-                <Link to="/dashboard" onClick={() => setMobileOpen(false)} className="flex items-center gap-2 py-2">
-                  <LayoutDashboard className="h-4 w-4" /> Dashboard
-                </Link>
-                {navLinks.map((link) => (
-                  <Link key={link.to} to={link.to} onClick={() => setMobileOpen(false)} className="py-2">
-                    {link.label}
-                  </Link>
-                ))}
-                {isAdmin && (
-                  <Link to="/admin" onClick={() => setMobileOpen(false)} className="py-2 text-purple-600">
-                    Admin
-                  </Link>
-                )}
-                <Link to="/profile" onClick={() => setMobileOpen(false)} className="py-2">Profile</Link>
-                <button onClick={() => { logout(); setMobileOpen(false) }} className="py-2 text-left text-red-600">
-                  Logout
-                </button>
-              </>
-            ) : (
-              <>
-                <Link to="/login" onClick={() => setMobileOpen(false)} className="py-2">Login</Link>
-                <Link to="/register" onClick={() => setMobileOpen(false)} className="btn-primary">Get Started</Link>
-              </>
-            )}
-          </div>
+      {open && (
+        <div className="flex flex-col border-t border-slate-200 px-4 py-2 dark:border-slate-800 xl:hidden">
+          {[...links, { to: '/profile', label }, ...(features?.accounts && !username ? [{ to: '/login', label: 'Sign in' }] : [])].map(({ to, label: text }) => <NavLink key={to} to={to} end onClick={() => setOpen(false)} className={(state) => clsx(linkClass(state), 'py-3')}>{text}</NavLink>)}
         </div>
       )}
     </header>

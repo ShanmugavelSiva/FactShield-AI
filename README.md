@@ -1,77 +1,31 @@
 # FactShield AI
 
-An AI-powered Fake News Detection and Fact Verification Platform.
+An evidence-first news investigation platform for English and Tamil. It splits a text into claims, finds
+news reports about each one, and shows the exact sentences that support or contradict it.
 
-## Project Structure
+## Folders
 
-```
-fakenews detection/
-├── frontend/          # React + Vite + Tailwind CSS
-├── backend/           # FastAPI + JWT Authentication
-├── ml_model/          # Scikit-Learn ML Pipeline
-├── database/          # MongoDB schemas & seed scripts
-└── README.md
-```
+| Folder | Contents |
+|---|---|
+| `frontend/` | The website: React, Vite, Tailwind CSS |
+| `frontend/backend/` | The API: FastAPI, evidence search, style classifier |
+| `ml_model/` | Training code for the style classifier. Kept out of Git, so a fresh copy does not have it |
+| `backend/`, `database/` | An earlier version with MongoDB. Not used |
 
-## Prerequisites
+## Read more
 
-Install these before starting:
+- [Run it locally, settings and hosting](frontend/backend/DEPLOYMENT.md)
+- [How the evidence pipeline works](frontend/backend/app/rag/README.md)
+- [API overview](frontend/backend/API.md)
 
-| Tool       | Version  | Download                                      |
-|------------|----------|-----------------------------------------------|
-| Node.js    | 18+      | https://nodejs.org                            |
-| Python     | 3.10+    | https://python.org                            |
-| MongoDB    | 6+       | https://mongodb.com/try/download/community    |
-| VS Code    | Latest   | https://code.visualstudio.com                 |
+The files in `docs/` describe the earlier MongoDB version.
 
-### Recommended VS Code Extensions
+## Limits
 
-- **Python** (Microsoft)
-- **Pylance** (Microsoft)
-- **ES7+ React/Redux/React-Native snippets**
-- **Tailwind CSS IntelliSense**
-- **MongoDB for VS Code**
-
-## Quick Start (After All Phases)
-
-```bash
-# Terminal 1 — Backend
-cd backend
-python -m venv venv
-source venv/bin/activate   # Windows: venv\Scripts\activate
-pip install -r requirements.txt
-uvicorn app:app --reload --port 8000
-
-# Terminal 2 — Frontend
-cd frontend
-npm install
-npm run dev
-
-# Terminal 3 — Train ML Model (one-time)
-cd ml_model
-python -m venv venv
-source venv/bin/activate
-pip install -r requirements.txt
-python train.py
-```
-
-## Development Phases
-
-| Phase | Topic                    | Status      |
-|-------|--------------------------|-------------|
-| 1     | Project Setup            | ✅ Complete |
-| 2     | Frontend Setup           | Pending     |
-| 3     | Backend Setup            | Pending     |
-| 4     | MongoDB Integration      | Pending     |
-| 5     | Machine Learning Model   | Pending     |
-| 6     | Connect ML with FastAPI  | Pending     |
-| 7     | Explainable AI           | Pending     |
-| 8     | Fact Verification        | Pending     |
-| 9     | News Summarization       | Pending     |
-| 10    | Dashboard                | Pending     |
-| 11    | Prediction History       | Pending     |
-| 12    | Final Deployment         | Pending     |
+Verdicts are AI-assisted and preliminary. Quotes are copied from the sources by code, but choosing and
+interpreting them is automated. A source in another language than the claim is shown but settles nothing. The style classifier only looks at writing style. It does not know
+whether something is true, and it never affects a verdict.
 
 ## License
 
-MIT — Portfolio / Educational Use
+MIT, for portfolio and educational use.

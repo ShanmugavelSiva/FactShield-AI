@@ -4,6 +4,8 @@
 # Python virtual environments
 .venv/
 **/venv/
+.venv*/
+frontend/backend/.venv313/
 
 # Python cache
 __pycache__/
@@ -34,6 +36,7 @@ __pycache__/
 docs/
 # Local runtime prediction and activity data
 /frontend/backend/app/data/*.json
+/frontend/backend/app/data/rag/
 
 # Generated ML benchmark reports
 /frontend/backend/app/ml_model/benchmark_reports/
